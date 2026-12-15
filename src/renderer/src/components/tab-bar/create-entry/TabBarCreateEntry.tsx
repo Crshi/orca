@@ -168,15 +168,16 @@ function TabBarCreateEntrySession({
     })),
     ...placeHistoryRowsInEntryOptions(options, historyRows)
   ]
-  const { activeSelectedIndex, selectedActiveOption } = useNetworkSafeTabEntrySelection({
-    activeOptions,
-    fileIndexFailed: Boolean(fileList.loadError),
-    fileIndexReady: !fileList.loading && !fileList.loadError,
-    forcedSearch: forcedSearch.forced,
-    menuOpen,
-    pinnedOptionId,
-    query
-  })
+  const { activeSelectedIndex, selectedActiveOption, blockedOnlyByDomainParser } =
+    useNetworkSafeTabEntrySelection({
+      activeOptions,
+      fileIndexFailed: Boolean(fileList.loadError),
+      fileIndexReady: !fileList.loading && !fileList.loadError,
+      forcedSearch: forcedSearch.forced,
+      menuOpen,
+      pinnedOptionId,
+      query
+    })
   const statusOption = options.find(
     (option) => option.classification.kind === 'empty' || option.classification.kind === 'blocked'
   )
@@ -219,14 +220,8 @@ function TabBarCreateEntrySession({
         onDidOpenEntry?.()
         return
       }
-      // Retain Enter intent scoped to this menu, workspace, and unchanged query while the domain parser loads.
-      if (
-        !option &&
-        domainReadiness === 'loading' &&
-        !fileList.loading &&
-        !fileList.loadError &&
-        activeOptions.length === 0
-      ) {
+      // Retain Enter intent scoped to this menu, workspace, and unchanged query whenever parser readiness alone blocks the ranked action.
+      if (!option && blockedOnlyByDomainParser && !fileList.loading && !fileList.loadError) {
         setError(null)
         domainSubmit.queueDomainSubmit()
         return

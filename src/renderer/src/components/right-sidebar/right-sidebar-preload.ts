@@ -6,6 +6,7 @@ import { preloadRightSidebarPanel } from './right-sidebar-panel-loaders'
 const LazyRightSidebar = lazyWithPreload(() => import('./RightSidebar'), {
   reloadKey: 'right-sidebar'
 })
+const preloadRightSidebarChunk = LazyRightSidebar.preload
 
 export function preloadSelectedRightSidebarPanel(): void {
   const state = useAppStore.getState()
@@ -17,7 +18,7 @@ export function preloadSelectedRightSidebarPanel(): void {
 
 export const RightSidebar = Object.assign(LazyRightSidebar, {
   preload: (): void => {
-    LazyRightSidebar.preload()
+    preloadRightSidebarChunk()
     preloadSelectedRightSidebarPanel()
   }
 })

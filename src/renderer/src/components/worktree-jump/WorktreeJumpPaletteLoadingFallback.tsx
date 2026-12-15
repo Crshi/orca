@@ -10,7 +10,7 @@ import {
   clearPendingCmdJCommands,
   enqueueCmdJCommand,
   hasPendingCmdJCommands,
-  peekPendingCmdJCommands,
+  removeDomainWaitingCmdJActivates,
   setCmdJSessionHasQueryOrScope
 } from '@/lib/workspace/search/palette/cmd-j-row-index-jump'
 import { appStoreActions } from '@/store/actions'
@@ -74,6 +74,7 @@ function WorktreeJumpPaletteHostOpen({
   const [trailingSlotEl, setTrailingSlotEl] = useState<HTMLDivElement | null>(null)
   const [skeletonAlreadyPainted, setSkeletonAlreadyPainted] = useState(false)
   const inputRef = useRef<HTMLInputElement>(null)
+  const isComposingRef = useRef(false)
   const bodyDelegateRef = useRef<WorktreeJumpPaletteBodyDelegate | null>(null)
 
   const setBodyDelegate = useCallback((delegate: WorktreeJumpPaletteBodyDelegate | null) => {
@@ -122,6 +123,7 @@ function WorktreeJumpPaletteHostOpen({
     setScope,
     setQuery,
     inputRef,
+    isComposingRef,
     bodyDelegateRef
   })
 
@@ -144,7 +146,7 @@ function WorktreeJumpPaletteHostOpen({
   }, [])
 
   const handleCommandKeyDownCapture = useCallback((event: React.KeyboardEvent) => {
-    if (isImeCompositionKeyDown(event)) {
+    if (isComposingRef.current || isImeCompositionKeyDown(event)) {
       return
     }
     if (event.target instanceof HTMLInputElement && isCommandInputCaretKey(event)) {
@@ -152,6 +154,9 @@ function WorktreeJumpPaletteHostOpen({
     }
 
     const delegate = bodyDelegateRef.current
+    if (delegate?.filterMenuOpen) {
+      return
+    }
     const isModEnter =
       event.key === 'Enter' && (navigator.userAgent.includes('Mac') ? event.metaKey : event.ctrlKey)
     const isPlainEnter =
@@ -172,9 +177,8 @@ function WorktreeJumpPaletteHostOpen({
       if (navAction) {
         event.preventDefault()
         event.stopPropagation()
-        if (peekPendingCmdJCommands()[0]?.kind === 'activate') {
-          clearPendingCmdJCommands()
-        }
+        // Cancel only automatic Enter intents blocked on async domain classification; preserve cold-open FIFO.
+        removeDomainWaitingCmdJActivates()
         enqueueCmdJCommand({ kind: 'nav', action: navAction })
         return
       }
@@ -193,7 +197,7 @@ function WorktreeJumpPaletteHostOpen({
     } else if ((isPlainEnter || isModEnter) && delegate.shouldGateAutoEnterOnDomain()) {
       event.preventDefault()
       event.stopPropagation()
-      enqueueCmdJCommand({ kind: 'activate', modKey: isModEnter })
+      enqueueCmdJCommand({ kind: 'activate', modKey: isModEnter, waitingForDomain: true })
       return
     }
 
@@ -216,6 +220,7 @@ function WorktreeJumpPaletteHostOpen({
       scope,
       setScope,
       inputRef,
+      isComposingRef,
       dialogElement,
       setDialogElement,
       trailingSlotEl,

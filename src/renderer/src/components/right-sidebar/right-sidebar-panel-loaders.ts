@@ -20,41 +20,44 @@ export function preloadRightSidebarPanel(
   tab: ActiveRightSidebarTab,
   isFolderWorkspace: boolean
 ): void {
+  const ignore = (): void => undefined
   switch (tab) {
     case 'explorer':
-      void rightSidebarPanelLoaders.explorer()
+      void rightSidebarPanelLoaders.explorer().catch(ignore)
       break
     case 'source-control':
-      void (isFolderWorkspace
-        ? rightSidebarPanelLoaders.folderSourceControl()
-        : rightSidebarPanelLoaders.sourceControl())
+      void (
+        isFolderWorkspace
+          ? rightSidebarPanelLoaders.folderSourceControl()
+          : rightSidebarPanelLoaders.sourceControl()
+      ).catch(ignore)
       break
     case 'checks':
-      void rightSidebarPanelLoaders.checks()
+      void rightSidebarPanelLoaders.checks().catch(ignore)
       break
     case 'ports':
-      void rightSidebarPanelLoaders.ports()
+      void rightSidebarPanelLoaders.ports().catch(ignore)
       break
     case 'vault':
-      void rightSidebarPanelLoaders.vault()
+      void rightSidebarPanelLoaders.vault().catch(ignore)
       break
     case 'workspaces':
-      void rightSidebarPanelLoaders.workspaces()
+      void rightSidebarPanelLoaders.workspaces().catch(ignore)
       break
     case 'pr-checks':
-      void rightSidebarPanelLoaders.prChecks()
+      void rightSidebarPanelLoaders.prChecks().catch(ignore)
       break
     case 'bot-activity':
-      void rightSidebarPanelLoaders.botActivity()
+      void rightSidebarPanelLoaders.botActivity().catch(ignore)
       break
     case 'bot-connectors':
-      void rightSidebarPanelLoaders.botConnectors()
+      void rightSidebarPanelLoaders.botConnectors().catch(ignore)
       break
     case 'bot-chats':
-      void rightSidebarPanelLoaders.botChats()
+      void rightSidebarPanelLoaders.botChats().catch(ignore)
       break
     case 'bot-people':
-      void rightSidebarPanelLoaders.botPeople()
+      void rightSidebarPanelLoaders.botPeople().catch(ignore)
       break
     case 'bot-automations':
     default:

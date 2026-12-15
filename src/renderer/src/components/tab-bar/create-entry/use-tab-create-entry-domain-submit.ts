@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react'
+import { translate } from '@/i18n/i18n'
 import type { ActiveOption } from './tab-create-entry-active-option'
 import type { TabEntryOption } from './tab-create-entry-classifier'
 import { getTabEntryChooseActionMessage } from './tab-create-entry-copy'
@@ -88,8 +89,16 @@ export function useTabCreateEntryDomainSubmit(args: {
       return
     }
     consumedIntentIdRef.current = matchingIntent.id
-    if (domainReadiness === 'failed' && !selectedActiveOption) {
-      errorRef.current(statusMessage)
+    if (domainReadiness === 'failed') {
+      // Never auto-submit a fallback fuzzy file or history row after parser failure; require a fresh user choice.
+      errorRef.current(
+        statusOption?.id === 'domain-lookup-failed'
+          ? statusMessage
+          : translate(
+              'auto.components.tab.bar.tab.create.entry.classifier.domainLookupFailed',
+              'Could not verify domain. Enter an http:// or https:// URL.'
+            )
+      )
       return
     }
     if (selectedActiveOption) {
@@ -110,7 +119,8 @@ export function useTabCreateEntryDomainSubmit(args: {
     matchingIntent,
     selectedActiveOption,
     statusMessage,
-    statusOption?.classification.kind
+    statusOption?.classification.kind,
+    statusOption?.id
   ])
 
   return {

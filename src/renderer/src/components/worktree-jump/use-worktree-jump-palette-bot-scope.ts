@@ -26,11 +26,15 @@ type Input = Pick<
   | 'inputRef'
   | 'skipRestoreFocusRef'
 > &
-  Pick<WorktreeJumpPaletteSelectionLifecycle, 'handleQueryChange'> & { visible: boolean }
+  Pick<WorktreeJumpPaletteSelectionLifecycle, 'handleQueryChange'> & {
+    visible: boolean
+    hosted?: boolean
+  }
 
 /** The @ scope: entering from a typed @, leaving on Backspace, and the two rows that switch it. */
 export function useWorktreeJumpPaletteBotScope({
   visible,
+  hosted = false,
   scope,
   setScope,
   setScopeHeldQuery,
@@ -87,10 +91,10 @@ export function useWorktreeJumpPaletteBotScope({
     }
   }, [visible])
 
-  // Native listeners: cmdk's onValueChange carries only the string, not how it was typed. They sit on
-  // the document while the palette is open, because the dialog mounts its field a commit after `visible`.
+  // Native listeners: cmdk's onValueChange carries only the string, not how it was typed. When hosted,
+  // WorktreeJumpPaletteHost owns these listeners continuously across chunk load and compositionend.
   useEffect(() => {
-    if (!visible) {
+    if (!visible || hosted) {
       return
     }
     // The palette's own field, when the event is in it.
@@ -156,7 +160,7 @@ export function useWorktreeJumpPaletteBotScope({
       document.removeEventListener('compositionend', onCompositionEnd, true)
       document.removeEventListener('keydown', onKeyDown, true)
     }
-  }, [botsEnabled, enterBotScope, inputRef, leaveBotScope, scoped, visible])
+  }, [botsEnabled, enterBotScope, hosted, inputRef, leaveBotScope, scoped, visible])
 
   /** The scope rows change what the palette searches, in place; only Browse templates leaves it. */
   const selectAction = useCallback(

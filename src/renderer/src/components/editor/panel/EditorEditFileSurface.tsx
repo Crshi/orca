@@ -170,6 +170,7 @@ export function EditorEditFileSurface({
           mimeType={fileContent.mimeType ?? 'video/mp4'}
           filePath={activeFile.filePath}
           playbackCacheKey={pdfViewStateKey}
+          playbackOwnerId={activeFile.id}
           source={fileContent.byteSource}
         />
       )

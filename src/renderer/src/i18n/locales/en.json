@@ -20499,7 +20499,10 @@
           },
           "diffCommentZoneCard": {
             "noteAlreadySent": "Note already sent"
-          }
+          },
+          "displacedFailedSubmit": "Failed to save comment on line {{line}}",
+          "restoreDraft": "Restore",
+          "discardDraft": "Discard"
         }
       },
       "dictation": {
@@ -22698,6 +22701,10 @@
           "message": "{{name}} no longer accepts this computer. Re-pair to continue.",
           "repaired": "Re-paired with {{name}}."
         }
+      },
+      "NewWorkspaceComposerHost": {
+        "loadFailed": "Could not load workspace composer controls.",
+        "retryLoad": "Retry"
       }
     },
     "i18n": {

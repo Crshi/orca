@@ -26,6 +26,7 @@ import type { GlobalSettings } from '../../../../../shared/settings/global-setti
 import type { ExecutionHostId } from '../../../../../shared/execution-host/execution-host'
 
 import type { EphemeralVmRecipeOption } from '../run-target/run-target-options'
+import type { NewWorkspaceComposerHostedDialog } from './hosted-composer-dialog-bridge'
 
 export type RepoOption = React.ComponentProps<typeof RepoCombobox>['repos'][number]
 
@@ -161,4 +162,5 @@ export type NewWorkspaceComposerCardProps = {
   onNestedDialogOpenChange?: (open: boolean) => void
   onManageProjects?: (repoId: string | null) => void
   onManageHosts?: () => void
+  hostedDialog?: NewWorkspaceComposerHostedDialog
 }

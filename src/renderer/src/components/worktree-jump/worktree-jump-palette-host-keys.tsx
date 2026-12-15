@@ -40,7 +40,10 @@ export function resolvePaletteNavAction(event: React.KeyboardEvent): CmdJNavActi
   return null
 }
 
-/** Handles @ / ＠ bot-scope entry and Backspace exit while the lazy palette body is still loading. */
+/**
+ * Owns IME composition tracking and @ / ＠ bot-scope entry/exit in the persistent host so an IME
+ * composition started while cold finishes cleanly even after the lazy palette body mounts.
+ */
 export function useColdPaletteBotScopeListeners(params: {
   visible: boolean
   botsEnabled: boolean
@@ -48,11 +51,22 @@ export function useColdPaletteBotScopeListeners(params: {
   setScope: React.Dispatch<React.SetStateAction<'all' | 'bots'>>
   setQuery: React.Dispatch<React.SetStateAction<string>>
   inputRef: React.RefObject<HTMLInputElement | null>
+  isComposingRef: React.MutableRefObject<boolean>
   bodyDelegateRef: React.RefObject<WorktreeJumpPaletteBodyDelegate | null>
 }): void {
-  const { visible, botsEnabled, scope, setScope, setQuery, inputRef, bodyDelegateRef } = params
+  const {
+    visible,
+    botsEnabled,
+    scope,
+    setScope,
+    setQuery,
+    inputRef,
+    isComposingRef,
+    bodyDelegateRef
+  } = params
   useEffect(() => {
     if (!visible) {
+      isComposingRef.current = false
       return
     }
     const fieldOf = (event: Event): HTMLInputElement | null => {
@@ -60,14 +74,30 @@ export function useColdPaletteBotScopeListeners(params: {
       return input && event.target === input ? input : null
     }
     let composingFromEmpty = false
-    const onBeforeInput = (event: InputEvent): void => {
+    const enterBots = (): void => {
       if (bodyDelegateRef.current) {
+        bodyDelegateRef.current.enterBotScope('')
         return
       }
+      setScope('bots')
+      setQuery('')
+      clearPendingCmdJCommands()
+    }
+    const leaveBots = (): void => {
+      if (bodyDelegateRef.current) {
+        bodyDelegateRef.current.leaveBotScope('')
+        return
+      }
+      setScope('all')
+      setQuery('')
+      clearPendingCmdJCommands()
+    }
+    const onBeforeInput = (event: InputEvent): void => {
       const input = fieldOf(event)
       if (
         !input ||
         event.isComposing ||
+        isComposingRef.current ||
         scope === 'bots' ||
         !botsEnabled ||
         input.value !== '' ||
@@ -77,44 +107,35 @@ export function useColdPaletteBotScopeListeners(params: {
         return
       }
       event.preventDefault()
-      setScope('bots')
-      setQuery('')
-      clearPendingCmdJCommands()
+      enterBots()
     }
     const onCompositionStart = (event: CompositionEvent): void => {
-      if (bodyDelegateRef.current) {
+      const input = fieldOf(event)
+      if (!input) {
         return
       }
-      const input = fieldOf(event)
-      composingFromEmpty = input !== null && input.value === '' && scope !== 'bots'
+      isComposingRef.current = true
+      composingFromEmpty = input.value === '' && scope !== 'bots'
     }
     const onCompositionEnd = (event: CompositionEvent): void => {
-      if (bodyDelegateRef.current) {
-        composingFromEmpty = false
+      const input = fieldOf(event)
+      if (!input) {
         return
       }
-      if (
-        fieldOf(event) &&
-        composingFromEmpty &&
-        botsEnabled &&
-        BOT_SCOPE_TRIGGERS.has(event.data)
-      ) {
-        setScope('bots')
-        setQuery('')
-        clearPendingCmdJCommands()
+      isComposingRef.current = false
+      if (composingFromEmpty && botsEnabled && BOT_SCOPE_TRIGGERS.has(event.data)) {
+        enterBots()
       }
       composingFromEmpty = false
     }
     const onKeyDown = (event: KeyboardEvent): void => {
-      if (bodyDelegateRef.current) {
-        return
-      }
       const input = fieldOf(event)
       if (
         !input ||
         scope !== 'bots' ||
         event.key !== 'Backspace' ||
         event.isComposing ||
+        isComposingRef.current ||
         event.keyCode === 229 ||
         event.repeat ||
         event.metaKey ||
@@ -125,21 +146,20 @@ export function useColdPaletteBotScopeListeners(params: {
         return
       }
       event.preventDefault()
-      setScope('all')
-      setQuery('')
-      clearPendingCmdJCommands()
+      leaveBots()
     }
     document.addEventListener('beforeinput', onBeforeInput, true)
     document.addEventListener('compositionstart', onCompositionStart, true)
     document.addEventListener('compositionend', onCompositionEnd, true)
     document.addEventListener('keydown', onKeyDown, true)
     return () => {
+      isComposingRef.current = false
       document.removeEventListener('beforeinput', onBeforeInput, true)
       document.removeEventListener('compositionstart', onCompositionStart, true)
       document.removeEventListener('compositionend', onCompositionEnd, true)
       document.removeEventListener('keydown', onKeyDown, true)
     }
-  }, [bodyDelegateRef, botsEnabled, inputRef, scope, setQuery, setScope, visible])
+  }, [bodyDelegateRef, botsEnabled, inputRef, isComposingRef, scope, setQuery, setScope, visible])
 }
 
 export function WorktreeJumpPaletteBodyFallback(): React.JSX.Element {

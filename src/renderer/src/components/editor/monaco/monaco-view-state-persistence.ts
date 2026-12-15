@@ -162,7 +162,10 @@ export function resolveMountedEditorAutoFocus(params: {
     if (params.suppressedBySiblingReveal || params.autoFocusOwnerRef.current === false) {
       return false
     }
-    if (matchedRequest && matchedRequest.expiresAt > Date.now()) {
+    if (matchedRequest) {
+      if (matchedRequest.expiresAt <= Date.now()) {
+        return false
+      }
       const active = typeof document !== 'undefined' ? document.activeElement : null
       return (
         active === null ||

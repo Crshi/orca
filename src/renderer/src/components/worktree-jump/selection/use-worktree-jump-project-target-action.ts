@@ -46,7 +46,7 @@ export function useWorktreeJumpProjectTargetAction({
       recordFeatureInteraction('cmd-j')
       closeModal()
       setSelectedItemId('')
-      if (previousActiveTabTypeRef.current === 'browser' && previousBrowserPageIdRef.current) {
+      if (previousBrowserFocusTargetRef.current !== null && previousBrowserPageIdRef.current) {
         requestBrowserFocus({
           pageId: previousBrowserPageIdRef.current,
           target: previousBrowserFocusTargetRef.current
@@ -55,6 +55,8 @@ export function useWorktreeJumpProjectTargetAction({
       }
       if (previousWorktreeIdRef.current) {
         focusFallbackSurface(previousFocusElementRef.current)
+      } else if (previousFocusElementRef.current?.isConnected) {
+        previousFocusElementRef.current.focus({ preventScroll: true })
       }
     },
     [

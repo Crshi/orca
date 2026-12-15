@@ -15,7 +15,8 @@ export default function MediaViewer({
   mimeType,
   filePath,
   source,
-  playbackCacheKey = null
+  playbackCacheKey = null,
+  playbackOwnerId = null
 }: {
   src: string
   mimeType: string
@@ -23,6 +24,7 @@ export default function MediaViewer({
   /** Where the bytes were read from; a remote file is downloaded before the default app opens it. */
   source?: RuntimeFileReadArgs
   playbackCacheKey?: string | null
+  playbackOwnerId?: string | null
 }): React.JSX.Element {
   const t = useTranslate()
   const containerRef = useRef<HTMLDivElement>(null)
@@ -81,16 +83,22 @@ export default function MediaViewer({
       }
       // NaN duration means metadata never loaded, so currentTime and playbackRate are still defaults.
       if (playbackCacheKey && !Number.isNaN(media.duration)) {
-        setWithLRU(mediaPlaybackStateCache, playbackCacheKey, {
-          currentTime: media.ended ? 0 : media.currentTime,
-          playbackRate: media.playbackRate
-        })
+        setWithLRU(
+          mediaPlaybackStateCache,
+          playbackCacheKey,
+          {
+            currentTime: media.ended ? 0 : media.currentTime,
+            playbackRate: media.playbackRate
+          },
+          undefined,
+          playbackOwnerId ?? undefined
+        )
       }
       media.pause()
       media.removeAttribute('src')
       media.load()
     }
-  }, [src, playbackCacheKey])
+  }, [src, playbackCacheKey, playbackOwnerId])
 
   const playerProps = {
     ref: (element: HTMLMediaElement | null): void => {

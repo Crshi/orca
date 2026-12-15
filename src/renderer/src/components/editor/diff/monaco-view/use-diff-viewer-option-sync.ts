@@ -1,9 +1,15 @@
 import { useEffect, type MutableRefObject, type RefObject } from 'react'
 import type { editor } from 'monaco-editor'
+import { editorModelRegistry } from '@/lib/editor/monaco/editor-model-registry'
 import { applyDiffEditorLineNumberOptions } from './diff-editor-line-number-options'
+import {
+  disposeUnattachedMonacoModelsByPathPrefixes,
+  forgetDiffViewerModelPaths,
+  getDiffViewerMonacoModelPathPrefixes
+} from './diff-monaco-model-disposal'
 import { syncDiffEditorOriginalWordWrap } from './diff-editor-word-wrap-options'
 
-/** Re-applies diff line-number and word-wrap options whenever side-by-side or wrap settings change. */
+/** Re-applies diff line-number and word-wrap options, and cleans up transient dialog models on unmount. */
 export function useDiffViewerOptionSync(params: {
   diffEditorRef: RefObject<editor.IStandaloneDiffEditor | null>
   wordWrapMountFrameRef: MutableRefObject<number>
@@ -11,6 +17,7 @@ export function useDiffViewerOptionSync(params: {
   wordWrapOptionsSubRef: MutableRefObject<{ dispose: () => void } | null>
   sideBySide: boolean
   diffWordWrap: boolean | undefined
+  transientModelKey?: string | null
 }): void {
   const {
     diffEditorRef,
@@ -18,8 +25,10 @@ export function useDiffViewerOptionSync(params: {
     lineNumberOptionsSubRef,
     wordWrapOptionsSubRef,
     sideBySide,
-    diffWordWrap
+    diffWordWrap,
+    transientModelKey = null
   } = params
+  useTransientDiffModelCleanup(transientModelKey ?? '', transientModelKey !== null)
   useEffect(() => {
     const cancelPendingFrame = (): void => cancelAnimationFrame(wordWrapMountFrameRef.current)
     cancelPendingFrame()
@@ -52,4 +61,28 @@ export function useDiffViewerOptionSync(params: {
     wordWrapMountFrameRef,
     wordWrapOptionsSubRef
   ])
+}
+
+/** Disposes transient compare-dialog Monaco model pairs on unmount after DiffEditor detaches. */
+export function useTransientDiffModelCleanup(modelKey: string, enabled: boolean): void {
+  useEffect(() => {
+    if (!enabled) {
+      return
+    }
+    return () => {
+      forgetDiffViewerModelPaths(modelKey)
+      const { originalModelPathPrefix, modifiedModelPathPrefix } =
+        getDiffViewerMonacoModelPathPrefixes(modelKey)
+      queueMicrotask(() => {
+        const registry = editorModelRegistry.get()
+        if (!registry) {
+          return
+        }
+        disposeUnattachedMonacoModelsByPathPrefixes(registry, [
+          originalModelPathPrefix,
+          modifiedModelPathPrefix
+        ])
+      })
+    }
+  }, [enabled, modelKey])
 }

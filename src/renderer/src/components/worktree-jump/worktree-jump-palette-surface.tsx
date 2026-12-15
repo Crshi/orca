@@ -16,7 +16,8 @@ import { isCommandInputCaretKey } from '@/lib/keyboard/command-input-caret-keys'
 import { isImeCompositionKeyDown } from '@/lib/text-input/ime/ime-composition-keyboard-event'
 import {
   clearPendingCmdJCommands,
-  enqueueCmdJCommand
+  enqueueCmdJCommand,
+  type CmdJQueuedCommand
 } from '@/lib/workspace/search/palette/cmd-j-row-index-jump'
 import { WorkspaceEmojiSuggestionPopover } from '@/components/workspace-emoji/WorkspaceEmojiSuggestionPopover'
 import type { WorktreeJumpPaletteController } from './use-worktree-jump-palette-controller'
@@ -58,6 +59,8 @@ export function WorktreeJumpPaletteSurface({
     taskSearchPending,
     botScope,
     registerOpenFilterMenu,
+    filterMenuOpen,
+    setFilterMenuOpen,
     listedDomainReadiness,
     handleSelectTask,
     deferredQuery,
@@ -75,20 +78,26 @@ export function WorktreeJumpPaletteSurface({
   const noLocalResults = selectableItems.length === 0 && !showCreateAction
   // Task sources may still answer: say so now instead of implying nothing matched.
   const awaitingTaskResults = resultCount === 0 && taskSearchPending
-  const { scoped, botsEnabled, leaveBotScope } = botScope
+  const { scoped, botsEnabled, enterBotScope, leaveBotScope } = botScope
   const scopeHintId = 'worktree-jump-palette-bot-scope-hint'
   const placeholder = scoped
     ? t('bots.palette.scopedPlaceholder', 'Search bots...')
     : t('auto.components.WorktreeJumpPalette.4ee378034d', 'Jump to...')
 
-  const openFilterMenu = useCallback(() => Boolean(filterMenuRef.current?.open()), [])
+  const openFilterMenu = useCallback(
+    (queuedCommands?: readonly CmdJQueuedCommand[]) =>
+      Boolean(filterMenuRef.current?.open(queuedCommands)),
+    []
+  )
   useEffect(() => {
     registerOpenFilterMenu(openFilterMenu)
     return () => registerOpenFilterMenu(null)
   }, [openFilterMenu, registerOpenFilterMenu])
 
   const shouldGateAutoEnterOnDomain = useCallback(
-    () => !selectionMovedByUserRef.current && listedDomainReadiness === 'loading',
+    () =>
+      !selectionMovedByUserRef.current &&
+      (listedDomainReadiness === 'loading' || listedDomainReadiness === 'failed'),
     [listedDomainReadiness, selectionMovedByUserRef]
   )
 
@@ -113,7 +122,7 @@ export function WorktreeJumpPaletteSurface({
       if ((isPlainEnter || isModEnter) && shouldGateAutoEnterOnDomain()) {
         event.preventDefault()
         event.stopPropagation()
-        enqueueCmdJCommand({ kind: 'activate', modKey: isModEnter })
+        enqueueCmdJCommand({ kind: 'activate', modKey: isModEnter, waitingForDomain: true })
         return
       }
       if (selectedTask && isModEnter) {
@@ -160,6 +169,7 @@ export function WorktreeJumpPaletteSurface({
     hostSetBodyDelegate({
       resultsReady,
       isQuerySettled: deferredQuery === query,
+      filterMenuOpen,
       shouldGateAutoEnterOnDomain,
       onCommandKeyDown: keyboardSelectionReveal.onKeyDown,
       onCommandKeyDownCapture: handleCommandKeyDownCapture,
@@ -167,6 +177,7 @@ export function WorktreeJumpPaletteSurface({
       onInputSyncCursor: emojiInput.syncCursor,
       onInputKeyDown: emojiInput.handleKeyDown,
       openFilterMenu,
+      enterBotScope,
       leaveBotScope,
       revealResultsNow,
       onCommandSelectionChange: handleCommandSelectionChange
@@ -179,6 +190,8 @@ export function WorktreeJumpPaletteSurface({
     emojiInput.handleKeyDown,
     emojiInput.handleValueChange,
     emojiInput.syncCursor,
+    enterBotScope,
+    filterMenuOpen,
     handleCommandKeyDownCapture,
     handleCommandSelectionChange,
     hostSetBodyDelegate,
@@ -197,6 +210,7 @@ export function WorktreeJumpPaletteSurface({
       model={controller.filterModel}
       filter={controller.filter}
       onFilterChange={controller.setFilter}
+      onOpenChange={setFilterMenuOpen}
       onRequestInputFocus={controller.focusPaletteInput}
       portalContainer={controller.dialogElement}
       pausedReason={

@@ -15,6 +15,29 @@ type PinnedCacheEntry = {
 
 const pinnedKeyOwnersByMap = new WeakMap<object, Map<unknown, Set<string>>>()
 const pinnedEntriesByOwner = new Map<string, PinnedCacheEntry[]>()
+const liveOwnerChecks = new Set<(ownerId: string) => boolean>()
+
+/** Registers a live open-tab verifier so transient/synthetic IDs stay in bounded LRU and never pin forever. */
+export function registerLiveEditorViewStateOwnerCheck(
+  check: (ownerId: string) => boolean
+): () => void {
+  liveOwnerChecks.add(check)
+  return () => {
+    liveOwnerChecks.delete(check)
+  }
+}
+
+function isVerifiedLiveOwner(ownerId: string): boolean {
+  if (liveOwnerChecks.size === 0) {
+    return true
+  }
+  for (const check of liveOwnerChecks) {
+    if (check(ownerId)) {
+      return true
+    }
+  }
+  return false
+}
 
 function isKeyPinned(map: object, key: unknown): boolean {
   const owners = pinnedKeyOwnersByMap.get(map)?.get(key)
@@ -103,7 +126,7 @@ export function setWithLRU<K, V>(
 ): void {
   map.delete(key)
   map.set(key, value)
-  if (ownerId) {
+  if (ownerId && isVerifiedLiveOwner(ownerId)) {
     pinCacheKey(map, key, ownerId, maxEntries)
   }
   if (map.size > maxEntries) {

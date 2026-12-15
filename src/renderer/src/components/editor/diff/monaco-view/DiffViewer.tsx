@@ -72,7 +72,8 @@ export default function DiffViewer({
   onContentChange,
   onSave,
   largeDiffRenderLimit,
-  largeDiffSaveContentAvailable
+  largeDiffSaveContentAvailable,
+  disposeModelsOnUnmount = false
 }: DiffViewerProps): React.JSX.Element {
   const t = useTranslate()
   const autoFocusOwnerRef = useEditorAutoFocusOwnerRef()
@@ -351,12 +352,10 @@ export default function DiffViewer({
     ]
   )
 
-  const focusMountedDiffEditor = useCallback(() => {
-    const diffEditor = diffEditorRef.current
-    if (diffEditor) {
-      ;(editable ? diffEditor.getModifiedEditor() : diffEditor).focus()
-    }
-  }, [editable])
+  const focusMountedDiffEditor = useCallback(
+    () => (editable ? diffEditorRef.current?.getModifiedEditor() : diffEditorRef.current)?.focus(),
+    [editable]
+  )
   useMountedEditorPendingFocus({
     mounted: modifiedEditor !== null && !renderLimit.limited,
     fileId: modelOwnerKey ?? modelKey,
@@ -365,21 +364,19 @@ export default function DiffViewer({
     autoFocusOwnerRef,
     focus: focusMountedDiffEditor
   })
-
-  // Snapshot on layout cleanup before unmount, avoiding scroll-time writes.
-  useLayoutEffect(() => {
-    return () => snapshotDiffViewState(diffEditorRef.current, modelKey, modelOwnerKey ?? modelKey)
-  }, [modelKey, modelOwnerKey])
-
+  useLayoutEffect(
+    () => () => snapshotDiffViewState(diffEditorRef.current, modelKey, modelOwnerKey),
+    [modelKey, modelOwnerKey]
+  )
   useDiffViewerOptionSync({
     diffEditorRef,
     wordWrapMountFrameRef,
     lineNumberOptionsSubRef,
     wordWrapOptionsSubRef,
     sideBySide,
-    diffWordWrap
+    diffWordWrap,
+    transientModelKey: disposeModelsOnUnmount ? modelKey : null
   })
-
   const editorOptions = useDiffViewerEditorOptions(language, editable, sideBySide, diffWordWrap)
 
   return (

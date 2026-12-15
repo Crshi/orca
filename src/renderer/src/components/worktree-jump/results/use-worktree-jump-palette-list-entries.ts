@@ -1,4 +1,4 @@
-import { useEffect, useMemo } from 'react'
+import { useLayoutEffect, useMemo } from 'react'
 import {
   getWorktreePaletteSelectionItemIds,
   CREATE_WORKTREE_ITEM_ID
@@ -290,7 +290,7 @@ export function useWorktreeJumpPaletteListEntries({
         : null,
     [defaultSelectionStart, listEntries, listEntryRenderKeys]
   )
-  useEffect(() => {
+  useLayoutEffect(() => {
     autoSelectedItemIdRef.current = defaultSelectionItemId ?? selectionItemIds[0] ?? null
   }, [autoSelectedItemIdRef, defaultSelectionItemId, selectionItemIds])
   return {

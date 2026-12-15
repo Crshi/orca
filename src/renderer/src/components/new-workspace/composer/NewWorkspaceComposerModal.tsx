@@ -11,6 +11,7 @@ import type {
 import { agentChoicePending } from '@/lib/agent-session/launch/inventory/host-chat-program'
 import type { AgentLaunchSurface } from '@/lib/agent-session/launch/routing/agent-session-launch-plan'
 import React, { Suspense, useCallback, useEffect, useRef, useState } from 'react'
+import { createPortal } from 'react-dom'
 import {
   useManageHostsSettingsAction,
   useManageProjectsSettingsAction
@@ -62,6 +63,17 @@ export default function NewWorkspaceComposerModal({
 } = {}): React.JSX.Element | null {
   const visible = useAppStoreKey('activeModal', (s) => s === 'new-workspace-composer')
   const modalData: ComposerModalData | undefined = useAppStoreKey('modalData')
+  const standaloneCancelledRef = useRef(false)
+  useEffect(() => {
+    if (visible) {
+      standaloneCancelledRef.current = false
+    }
+  }, [visible])
+  const isStandaloneCancelled = useCallback(() => standaloneCancelledRef.current, [])
+  const handleStandaloneDismiss = useCallback(() => {
+    standaloneCancelledRef.current = true
+    appStoreActions.closeModal()
+  }, [])
 
   if (!visible) {
     return null
@@ -86,14 +98,12 @@ export default function NewWorkspaceComposerModal({
   }
 
   return (
-    <StandaloneComposerModalDialog onClose={appStoreActions.closeModal}>
-      {(isSubmissionCancelled) => (
-        <QuickTabBody
-          modalData={modalData ?? {}}
-          onClose={appStoreActions.closeModal}
-          isSubmissionCancelled={isSubmissionCancelled}
-        />
-      )}
+    <StandaloneComposerModalDialog onDismiss={handleStandaloneDismiss}>
+      <QuickTabBody
+        modalData={modalData ?? {}}
+        onClose={appStoreActions.closeModal}
+        isSubmissionCancelled={isStandaloneCancelled}
+      />
     </StandaloneComposerModalDialog>
   )
 }
@@ -121,9 +131,7 @@ function QuickTabBody({
     selectAddedProjectRepo,
     selectAddedProjectGroup
   } = useComposerState({
-    initialName: hostedDialog?.initialColdDraft
-      ? hostedDialog.initialColdDraft.name
-      : (modalData.prefilledName ?? ''),
+    initialName: hostedDialog ? hostedDialog.getColdName() : (modalData.prefilledName ?? ''),
     // Quick create ignores legacy prompt-prefill payloads.
     initialPrompt: '',
     initialNote: modalData.recovery?.note,
@@ -145,11 +153,7 @@ function QuickTabBody({
   })
   useHostedComposerDialogHandoff({
     composerRef,
-    nameInputRef,
-    hostedDialogRef: hostedDialog?.dialogRef,
-    escapeInterceptorRef: hostedDialog?.escapeInterceptorRef,
-    initialColdDraft: hostedDialog?.initialColdDraft ?? null,
-    hadLoadingFallback: hostedDialog?.hadLoadingFallback ?? false
+    escapeInterceptorRef: hostedDialog?.escapeInterceptorRef
   })
   // Layer agent settings over the composer so edits retain the typed workspace/repo selection.
   const [agentSettingsOpen, setAgentSettingsOpen] = useState(false)
@@ -326,25 +330,30 @@ function QuickTabBody({
       ? observation.model.pickerContext?.executionHostId
       : launchWorkspace.executionHostId
 
+  const header = (
+    <DialogHeader className="gap-1">
+      <DialogTitle className="text-base font-semibold">
+        {isFolderWorkspaceTarget
+          ? t(
+              'auto.components.sidebar.FolderWorkspaceComposerDialog.title',
+              'Create Folder Workspace'
+            )
+          : primaryActionLabel}
+      </DialogTitle>
+      <DialogDescription className="sr-only">
+        {t(
+          'components.newWorkspace.createDescription',
+          'Choose the project and workspace name. Select an agent if you want to start one.'
+        )}
+      </DialogDescription>
+    </DialogHeader>
+  )
+
   return (
     <>
-      <DialogHeader className="gap-1">
-        <DialogTitle className="text-base font-semibold">
-          {isFolderWorkspaceTarget
-            ? t(
-                'auto.components.sidebar.FolderWorkspaceComposerDialog.title',
-                'Create Folder Workspace'
-              )
-            : primaryActionLabel}
-        </DialogTitle>
-        <DialogDescription className="sr-only">
-          {t(
-            'components.newWorkspace.createDescription',
-            'Choose the project and workspace name. Select an agent if you want to start one.'
-          )}
-        </DialogDescription>
-      </DialogHeader>
+      {hostedDialog ? createPortal(header, hostedDialog.slots.header) : header}
       <NewWorkspaceComposerCard
+        hostedDialog={hostedDialog}
         contextualTourSource={modalData.contextualTourSource}
         // Keep focus rings inside the scroll padding while aligning content edges to the dialog's 24px inset.
         contentClassName="-mx-2 flex-1 overflow-y-auto px-2 pb-1 scrollbar-sleek"

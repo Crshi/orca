@@ -1,12 +1,16 @@
 import { requestBrowserFocus } from '@/components/browser-pane/host-guest/input/browser-focus'
 import { resolvePaletteFocusRestoreTarget } from '@/components/cmd-j/palette-focus-restore-target'
+import {
+  createWorktreePaletteRequestGuard,
+  type WorktreePaletteRequestGuard
+} from '@/lib/workspace/search/worktrees/worktree-palette-create-action'
 import type { WorkspaceVisibleTabType } from '../../../../../../shared/workspace-layout/tab-groups/tab-types'
 
 export type CmdJNavAction = 'next' | 'prev' | 'first' | 'last' | 'page-down' | 'page-up'
 
 export type CmdJQueuedCommand =
   | { kind: 'nav'; action: CmdJNavAction }
-  | { kind: 'activate'; modKey: boolean }
+  | { kind: 'activate'; modKey: boolean; waitingForDomain?: boolean }
   | { kind: 'tab-filter' }
   | { kind: 'row-index-jump'; index: number }
 
@@ -14,7 +18,7 @@ export type CmdJModalSessionSnapshot = {
   previousWorktreeId: string | null
   previousActiveTabType: WorkspaceVisibleTabType
   previousBrowserPageId: string | null
-  previousBrowserFocusTarget: 'webview' | 'address-bar'
+  previousBrowserFocusTarget: 'webview' | 'address-bar' | null
   previousFocusElement: HTMLElement | null
 }
 
@@ -29,6 +33,8 @@ type ModalSessionStateInput = {
 }
 
 const MAX_QUEUED_COMMANDS = 32
+const BROWSER_SURFACE_SELECTOR =
+  '[data-browser-page-pane-id], [data-browser-annotate-page], [data-browser-page-viewport-id], [data-browser-keyboard-proxy]'
 
 let sessionActive = false
 let sessionHasQueryOrScope = false
@@ -38,6 +44,8 @@ let commandQueue: CmdJQueuedCommand[] = []
 let restoreOuterFrame: number | null = null
 let restoreInnerFrame: number | null = null
 let removeFocusCancelListener: (() => void) | null = null
+// Shared above the palette's 300ms close linger so reopening always invalidates an earlier #123 lookup.
+const sharedCreateLookupGuard: WorktreePaletteRequestGuard = createWorktreePaletteRequestGuard()
 
 const queueListeners = new Set<() => void>()
 const liveRowIndexListeners = new Set<(index: number) => boolean>()
@@ -46,6 +54,30 @@ function notifyQueueListeners(): void {
   for (const listener of queueListeners) {
     listener()
   }
+}
+
+export function getSharedWorktreePaletteCreateLookupGuard(): WorktreePaletteRequestGuard {
+  return sharedCreateLookupGuard
+}
+
+export function resolveCmdJBrowserFocusTarget(
+  activeTabType: WorkspaceVisibleTabType,
+  activeEl: HTMLElement | null
+): 'webview' | 'address-bar' | null {
+  if (activeTabType !== 'browser') {
+    return null
+  }
+  if (activeEl !== null && activeEl.closest('[data-orca-browser-address-bar="true"]') !== null) {
+    return 'address-bar'
+  }
+  if (
+    activeEl === null ||
+    activeEl.tagName === 'WEBVIEW' ||
+    activeEl.closest(BROWSER_SURFACE_SELECTOR) !== null
+  ) {
+    return 'webview'
+  }
+  return null
 }
 
 export function cancelPendingCmdJFocusRestore(): void {
@@ -61,7 +93,10 @@ export function cancelPendingCmdJFocusRestore(): void {
   removeFocusCancelListener = null
 }
 
-function scheduleModalFallbackFocusRestore(preferredTarget: HTMLElement | null): void {
+function scheduleModalFallbackFocusRestore(
+  preferredTarget: HTMLElement | null,
+  allowWorkspaceFallback: boolean
+): void {
   cancelPendingCmdJFocusRestore()
   if (typeof requestAnimationFrame !== 'function' || typeof document === 'undefined') {
     return
@@ -87,20 +122,26 @@ function scheduleModalFallbackFocusRestore(preferredTarget: HTMLElement | null):
       restoreInnerFrame = null
       removeFocusCancelListener?.()
       removeFocusCancelListener = null
-      resolvePaletteFocusRestoreTarget(preferredTarget)?.focus({ preventScroll: true })
+      const target = allowWorkspaceFallback
+        ? resolvePaletteFocusRestoreTarget(preferredTarget)
+        : preferredTarget?.isConnected
+          ? preferredTarget
+          : null
+      target?.focus({ preventScroll: true })
     })
   })
 }
 
 /**
  * Starts a Cmd+J/K modal session synchronously at openModal time, capturing the pre-open focus/browser
- * target and opening the single ordered command queue with zero pre-effect gap.
+ * target, invalidating any stale create lookup, and opening the single ordered command queue.
  */
 export function beginCmdJModalSession(
   state: ModalSessionStateInput,
   modalData?: Record<string, unknown>
 ): CmdJModalSessionSnapshot {
   cancelPendingCmdJFocusRestore()
+  sharedCreateLookupGuard.invalidate()
   const activeWorktreeId = state.activeWorktreeId ?? null
   const activeTabType =
     (activeWorktreeId ? state.activeTabTypeByWorktree?.[activeWorktreeId] : undefined) ?? 'terminal'
@@ -119,12 +160,9 @@ export function beginCmdJModalSession(
     document.activeElement !== document.body
       ? document.activeElement
       : null
-  const browserFocusTarget: 'webview' | 'address-bar' =
-    activeTabType === 'browser' &&
-    activeEl !== null &&
-    activeEl.closest('[data-orca-browser-address-bar="true"]') !== null
-      ? 'address-bar'
-      : 'webview'
+  const browserFocusTarget = activeBrowserPageId
+    ? resolveCmdJBrowserFocusTarget(activeTabType, activeEl)
+    : null
 
   currentSession = {
     previousWorktreeId: activeWorktreeId,
@@ -166,15 +204,18 @@ export function endCmdJModalSession(restoreFocusOnCancel: boolean): void {
   if (!shouldRestore || !snapshot) {
     return
   }
-  if (snapshot.previousActiveTabType === 'browser' && snapshot.previousBrowserPageId) {
+  if (snapshot.previousBrowserFocusTarget !== null && snapshot.previousBrowserPageId) {
     requestBrowserFocus({
       pageId: snapshot.previousBrowserPageId,
       target: snapshot.previousBrowserFocusTarget
     })
     return
   }
-  if (snapshot.previousWorktreeId) {
-    scheduleModalFallbackFocusRestore(snapshot.previousFocusElement)
+  if (snapshot.previousFocusElement?.isConnected || snapshot.previousWorktreeId) {
+    scheduleModalFallbackFocusRestore(
+      snapshot.previousFocusElement,
+      snapshot.previousWorktreeId !== null
+    )
   }
 }
 
@@ -203,6 +244,35 @@ export function shiftPendingCmdJCommand(): CmdJQueuedCommand | undefined {
     return undefined
   }
   return commandQueue.shift()
+}
+
+export function drainPendingCmdJCommands(): CmdJQueuedCommand[] {
+  if (commandQueue.length === 0) {
+    return []
+  }
+  const drained = commandQueue
+  commandQueue = []
+  notifyQueueListeners()
+  return drained
+}
+
+/** Cancels only automatic Enter intents waiting on async domain classification, preserving FIFO keys. */
+export function removeDomainWaitingCmdJActivates(): void {
+  const next = commandQueue.filter(
+    (command) => !(command.kind === 'activate' && command.waitingForDomain === true)
+  )
+  if (next.length === commandQueue.length) {
+    return
+  }
+  commandQueue = next
+  notifyQueueListeners()
+}
+
+export function markHeadCmdJActivateWaitingForDomain(): void {
+  const head = commandQueue[0]
+  if (head && head.kind === 'activate' && !head.waitingForDomain) {
+    commandQueue[0] = { ...head, waitingForDomain: true }
+  }
 }
 
 export function clearPendingCmdJCommands(): void {

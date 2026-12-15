@@ -1,7 +1,10 @@
-import { useEffect, useMemo, useState } from 'react'
+import { useEffect, useState } from 'react'
 import { useAppStoreKey } from '@/store/use-app-store-keys'
-import { createWorktreePaletteRequestGuard } from '@/lib/workspace/search/worktrees/worktree-palette-create-action'
-import { hasPendingCmdJCommands } from '@/lib/workspace/search/palette/cmd-j-row-index-jump'
+import type { WorktreePaletteRequestGuard } from '@/lib/workspace/search/worktrees/worktree-palette-create-action'
+import {
+  getSharedWorktreePaletteCreateLookupGuard,
+  hasPendingCmdJCommands
+} from '@/lib/workspace/search/palette/cmd-j-row-index-jump'
 import { PALETTE_CLOSE_LINGER_MS } from './worktree-jump-palette-model'
 import { WorktreeJumpPaletteSurface } from './worktree-jump-palette-surface'
 import { useWorktreeJumpPaletteController } from './use-worktree-jump-palette-controller'
@@ -31,8 +34,8 @@ export default function WorktreeJumpPalette({
     return () => window.clearTimeout(timer)
   }, [host, visible])
   const lingering = host ? host.lingering : standaloneLingering
-  // Reopening must invalidate a pending create lookup from the previous content mount.
-  const createLookupGuard = useMemo(() => createWorktreePaletteRequestGuard(), [])
+  // Shared above the 300ms close linger so reopening always invalidates an earlier #123 lookup.
+  const createLookupGuard = getSharedWorktreePaletteCreateLookupGuard()
 
   if (!visible && !lingering) {
     return null
@@ -55,7 +58,7 @@ function WorktreeJumpPaletteContent({
 }: {
   visible: boolean
   lingering: boolean
-  createLookupGuard: ReturnType<typeof createWorktreePaletteRequestGuard>
+  createLookupGuard: WorktreePaletteRequestGuard
   host?: WorktreeJumpPaletteHostBridge
 }): React.JSX.Element {
   // Count the host's already-painted loading skeleton toward results readiness so cold open doesn't delay twice.

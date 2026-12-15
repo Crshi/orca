@@ -2,7 +2,8 @@ import { useCallback, useEffect, useLayoutEffect, useRef } from 'react'
 import { useListedDomainParserReady } from '@/components/tab-bar/create-entry/tab-create-entry-url-classification'
 import {
   clearPendingCmdJCommands,
-  getCmdJModalSession
+  getCmdJModalSession,
+  resolveCmdJBrowserFocusTarget
 } from '@/lib/workspace/search/palette/cmd-j-row-index-jump'
 import {
   ORCA_BROWSER_FOCUS_REQUEST_EVENT,
@@ -66,6 +67,7 @@ export function useWorktreeJumpPaletteSelectionLifecycle({
   setSelectedItemId,
   setExpandedSectionCaps,
   selectionMovedByUserRef,
+  autoSelectedItemIdRef,
   taskSourceUrl,
   listRef,
   preserveCreateLookupOnCloseRef,
@@ -109,12 +111,11 @@ export function useWorktreeJumpPaletteSelectionLifecycle({
           ? document.activeElement
           : null)
       previousBrowserFocusTargetRef.current =
-        sessionSnapshot?.previousBrowserFocusTarget ??
-        (activeTabType === 'browser' &&
-        activeEl !== null &&
-        activeEl.closest('[data-orca-browser-address-bar="true"]')
-          ? 'address-bar'
-          : 'webview')
+        sessionSnapshot !== null
+          ? sessionSnapshot.previousBrowserFocusTarget
+          : previousBrowserPageIdRef.current
+            ? resolveCmdJBrowserFocusTarget(activeTabType, activeEl)
+            : null
       previousFocusElementRef.current = activeEl
       skipRestoreFocusRef.current = false
       latestQueryRef.current = liveQueryRef.current
@@ -158,14 +159,17 @@ export function useWorktreeJumpPaletteSelectionLifecycle({
       listRef.current?.scrollTo(0, 0)
     }
   }, [listRef, visible])
+  const isUntouchedDefault =
+    !selectionMovedByUserRef.current &&
+    (selectedItemId === '' || selectedItemId === autoSelectedItemIdRef.current)
   const commandSelectedItemId =
     selectedItemId === CREATE_WORKTREE_ITEM_ID &&
     !selectionMovedByUserRef.current &&
     taskItems.length
       ? (taskItems[0]?.id ?? selectedItemId)
       : getNextWorktreePaletteSelection({
-          currentSelectedItemId: selectedItemId,
-          queryChanged: false,
+          currentSelectedItemId: isUntouchedDefault ? '' : selectedItemId,
+          queryChanged: isUntouchedDefault,
           selectableItemIds: selectionItemIds,
           defaultSelectableItemId: defaultSelectionItemId,
           showCreateAction,
@@ -254,7 +258,7 @@ export function useWorktreeJumpPaletteSelectionLifecycle({
       if (ownedByModalSession || skipRestoreFocusRef.current) {
         return
       }
-      if (previousActiveTabTypeRef.current === 'browser' && previousBrowserPageIdRef.current) {
+      if (previousBrowserFocusTargetRef.current !== null && previousBrowserPageIdRef.current) {
         requestBrowserFocus({
           pageId: previousBrowserPageIdRef.current,
           target: previousBrowserFocusTargetRef.current
@@ -263,6 +267,8 @@ export function useWorktreeJumpPaletteSelectionLifecycle({
       }
       if (previousWorktreeIdRef.current) {
         focusFallbackSurface(previousFocusElementRef.current)
+      } else if (previousFocusElementRef.current?.isConnected) {
+        previousFocusElementRef.current.focus({ preventScroll: true })
       }
     },
     [

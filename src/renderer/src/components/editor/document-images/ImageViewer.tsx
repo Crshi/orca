@@ -128,6 +128,7 @@ export default function ImageViewer({
           filePath={filePath}
           preferenceKey={preferenceKey}
           scrollCacheKey={scrollCacheKey}
+          scrollOwnerId={panZoomOwnerId ?? editFileId ?? focusPane?.file.id ?? null}
           editFileId={editFileId}
           focusPane={focusPane}
         />

@@ -1,6 +1,9 @@
 import { disposeRegisteredGitGraphHistory } from '../../git-graph/git-graph-history-disposer'
 import { dropRenamedBufferLineEnding } from '../identity/editor-model-rename-handoff'
-import { unpinEditorViewStateOwner } from './editor-view-state-cache'
+import {
+  registerLiveEditorViewStateOwnerCheck,
+  unpinEditorViewStateOwner
+} from './editor-view-state-cache'
 import type { StoreApi } from 'zustand'
 import type { editor } from 'monaco-editor'
 import type { OpenFile } from '@/store/slices/editor/types/open-file'
@@ -157,18 +160,16 @@ export function attachClosedEditorTabCleanup(
       pendingFiles,
       store.getState().editorBufferKept,
       currentRegistry.Uri,
-      (uri) => currentRegistry.editor.getModel(currentRegistry.Uri.parse(uri))
+      (uri) => currentRegistry.editor.getModel(currentRegistry.Uri.parse(uri)),
+      candidateModels
     )
     const files = [...pendingFiles.values()].filter((file) => !stillOwned(file) && !kept.has(file))
     const models = new Set(candidateModels)
     pendingFiles.clear()
     candidateModels.clear()
-    // Kept dirty records retain their models until record release.
-    for (const [file, model] of kept) {
+    for (const [file, keptModels] of kept) {
       pendingFiles.set(ownerKey(file), file)
-      if (model) {
-        candidateModels.add(model)
-      }
+      keptModels.forEach((model) => candidateModels.add(model))
     }
     disposeCaptured(files, models)
     if (active && generation !== flushGeneration) {
@@ -204,9 +205,7 @@ export function attachClosedEditorTabCleanup(
 
   const captureDiffModels = (hasDiffOwner: boolean): void => {
     if (hasDiffOwner && registry) {
-      for (const model of registry.editor.getModels()) {
-        candidateModels.add(model)
-      }
+      registry.editor.getModels().forEach((model) => candidateModels.add(model))
     }
   }
 
@@ -231,10 +230,16 @@ export function attachClosedEditorTabCleanup(
         candidateModels.add(model)
       }
     }
-    return (
-      descriptor.mode === 'diff' ||
-      (descriptor.mode === 'edit' && hasDiffViewerModelPaths(descriptor.id))
-    )
+    if (descriptor.mode === 'edit' && hasDiffViewerModelPaths(descriptor.id)) {
+      const diffDesc: ClosedEditorTab = {
+        id: descriptor.id,
+        mode: 'diff',
+        filePath: descriptor.filePath
+      }
+      pendingFiles.set(ownerKey(diffDesc), diffDesc)
+      return true
+    }
+    return descriptor.mode === 'diff'
   }
 
   const handleStateChange = (currentState: EditorStoreState): void => {
@@ -280,6 +285,9 @@ export function attachClosedEditorTabCleanup(
     }
   }
 
+  const unregisterLiveOwnerCheck = registerLiveEditorViewStateOwnerCheck((ownerId) =>
+    store.getState().openFiles.some((file) => file.id === ownerId)
+  )
   const unsubscribe = store.subscribe(() => handleStateChange(store.getState()))
   if (bootstrapClosedTabs?.length) {
     const liveFiles = new Map(store.getState().openFiles.map((file) => [file.id, file]))
@@ -299,6 +307,7 @@ export function attachClosedEditorTabCleanup(
   })
   return () => {
     active = false
+    unregisterLiveOwnerCheck()
     unsubscribe()
     unsubscribeRegistry()
     clearPending()

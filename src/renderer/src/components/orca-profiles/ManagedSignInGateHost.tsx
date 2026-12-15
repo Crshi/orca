@@ -1,9 +1,12 @@
-import { Suspense, useEffect, useState } from 'react'
+import { Suspense, useEffect } from 'react'
 import { lazyWithRetry as lazy } from '@/app-shell/startup/lazy-with-retry'
 import { SecuritySurface } from '@/components/ui/security-surface'
-import { appStoreActions } from '@/store/actions'
 import { useAppStoreKey } from '@/store/use-app-store-keys'
 import { ManagedSignInGateStatusError } from './ManagedSignInGateStatusError'
+import {
+  ensureManagedAuthStatusRequest,
+  useManagedAuthStatusRetry
+} from './managed-auth-status-request'
 
 const ManagedSignInGate = lazy(
   () =>
@@ -20,14 +23,13 @@ const ManagedSignInGate = lazy(
 export function ManagedSignInGateHost(): React.JSX.Element {
   const authStatus = useAppStoreKey('orcaProfileAuthStatus')
   const authStatusError = useAppStoreKey('orcaProfileAuthStatusError')
-  const fetchAuthStatus = appStoreActions.fetchOrcaProfileAuthStatus
-  const [retryingStatus, setRetryingStatus] = useState(false)
+  const { retrying, retry } = useManagedAuthStatusRetry()
 
   useEffect(() => {
     if (authStatus === null) {
-      void fetchAuthStatus()
+      void ensureManagedAuthStatusRequest()
     }
-  }, [authStatus, fetchAuthStatus])
+  }, [authStatus])
 
   const loadingFallback =
     authStatus === null &&
@@ -36,13 +38,8 @@ export function ManagedSignInGateHost(): React.JSX.Element {
       <ManagedSignInGateStatusError
         contained={false}
         error={authStatusError}
-        retrying={retryingStatus}
-        onRetry={() => {
-          setRetryingStatus(true)
-          void fetchAuthStatus().finally(() => {
-            setRetryingStatus(false)
-          })
-        }}
+        retrying={retrying}
+        onRetry={retry}
       />
     ) : (
       <SecuritySurface>

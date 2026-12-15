@@ -4,13 +4,17 @@ import { translate } from '@/i18n/i18n'
 import { CREATE_WORKTREE_ITEM_ID } from '@/lib/workspace/search/worktrees/worktree-palette-create-action'
 import {
   clearPendingCmdJCommands,
+  drainPendingCmdJCommands,
   hasPendingCmdJCommands,
+  markHeadCmdJActivateWaitingForDomain,
   peekPendingCmdJCommands,
   shiftPendingCmdJCommand,
   subscribeCmdJCommandQueue,
   subscribeCmdJRowIndexJump,
-  type CmdJNavAction
+  type CmdJNavAction,
+  type CmdJQueuedCommand
 } from '@/lib/workspace/search/palette/cmd-j-row-index-jump'
+import { activateWorktreeJumpPaletteHintEntry } from '../rows/worktree-jump-palette-entry'
 import type { WorktreeJumpPaletteFilter } from '../results/use-worktree-jump-palette-filter'
 import type { WorktreeJumpPaletteListEntries } from '../results/use-worktree-jump-palette-list-entries'
 import type { WorktreeJumpPaletteLocalState } from '../state/use-worktree-jump-palette-local-state'
@@ -91,8 +95,11 @@ export function useWorktreeJumpPaletteCreateAction({
   revealResultsNow,
   ...createWorktreeInput
 }: WorktreeJumpPaletteCreateActionInput) {
-  const { selectionMovedByUserRef } = createWorktreeInput
-  const openFilterMenuRef = useRef<(() => boolean) | null>(null)
+  const { selectionMovedByUserRef, listRef } = createWorktreeInput
+  const openFilterMenuRef = useRef<
+    ((queuedCommands?: readonly CmdJQueuedCommand[]) => boolean) | null
+  >(null)
+  const [filterMenuOpen, setFilterMenuOpen] = useState(false)
   const [queueVersion, setQueueVersion] = useState(0)
 
   useEffect(() => subscribeCmdJCommandQueue(() => setQueueVersion((v) => v + 1)), [])
@@ -135,7 +142,7 @@ export function useWorktreeJumpPaletteCreateAction({
 
   // Drain the single ordered command queue deterministically against committed rows.
   useEffect(() => {
-    if (!visible) {
+    if (!visible || filterMenuOpen) {
       return
     }
     if (!resultsReady || deferredQuery !== query || !hasPendingCmdJCommands()) {
@@ -162,8 +169,14 @@ export function useWorktreeJumpPaletteCreateAction({
           setSelectedItemId(currentId)
           selectionChanged = false
         }
-        openFilterMenuRef.current?.()
-        break
+        const remaining = peekPendingCmdJCommands().slice()
+        const opened = openFilterMenuRef.current?.(remaining) === true
+        if (opened) {
+          drainPendingCmdJCommands()
+          break
+        }
+        // Opener unavailable (e.g. bot scope or single-axis model): leave remaining commands to drain normally.
+        continue
       }
       if (next.kind === 'row-index-jump') {
         shiftPendingCmdJCommand()
@@ -179,6 +192,7 @@ export function useWorktreeJumpPaletteCreateAction({
       }
       // Automatic Enter (no explicit row choice) waits until listed-domain classification settles for this query.
       if (!userMoved && listedDomainReadiness === 'loading') {
+        markHeadCmdJActivateWaitingForDomain()
         break
       }
       shiftPendingCmdJCommand()
@@ -201,15 +215,30 @@ export function useWorktreeJumpPaletteCreateAction({
         (entry, index) => (listEntryRenderKeys[index] ?? entry.id) === currentId
       )
       const matchedEntry = matchIndex !== -1 ? listEntries[matchIndex] : undefined
+      if (matchedEntry?.type === 'hint') {
+        if (matchedEntry.onSeeMore) {
+          activateWorktreeJumpPaletteHintEntry({
+            entry: matchedEntry,
+            renderKey: listEntryRenderKeys[matchIndex] ?? matchedEntry.id,
+            selectionItemIds,
+            listEl: listRef.current,
+            setSelectedItemId,
+            inputEl: inputRef.current
+          })
+          // Wait for the expanded rows to commit before draining any subsequent queued commands.
+          break
+        }
+        continue
+      }
       if (
         matchedEntry &&
         matchedEntry.type !== 'section-header' &&
-        matchedEntry.type !== 'hint' &&
-        matchedEntry.type !== 'create-worktree'
+        matchedEntry.type !== 'create-worktree' &&
+        !(matchedEntry.type === 'quick-action' && matchedEntry.result.disabled)
       ) {
         clearPendingCmdJCommands()
-        if (matchedEntry.type === 'task' && next.modKey) {
-          handleSelectTask(matchedEntry.result, true)
+        if (matchedEntry.type === 'task') {
+          handleSelectTask(matchedEntry.result, next.modKey)
         } else {
           handleSelectItem(matchedEntry)
         }
@@ -225,12 +254,15 @@ export function useWorktreeJumpPaletteCreateAction({
     commandSelectedItemId,
     deferredQuery,
     digitShortcutItemsRef,
+    filterMenuOpen,
     handleCreateWorktree,
     handleSelectItem,
     handleSelectTask,
     hasQuery,
+    inputRef,
     listEntries,
     listEntryRenderKeys,
+    listRef,
     listedDomainReadiness,
     query,
     queueVersion,
@@ -249,15 +281,20 @@ export function useWorktreeJumpPaletteCreateAction({
       setDialogElement(node?.closest<HTMLElement>('[role="dialog"]') ?? null),
     [setDialogElement]
   )
-  const registerOpenFilterMenu = useCallback((opener: (() => boolean) | null) => {
-    openFilterMenuRef.current = opener
-  }, [])
+  const registerOpenFilterMenu = useCallback(
+    (opener: ((queuedCommands?: readonly CmdJQueuedCommand[]) => boolean) | null) => {
+      openFilterMenuRef.current = opener
+    },
+    []
+  )
   return {
     handleCreateWorktree,
     handleCloseAutoFocus,
     focusPaletteInput,
     setDialogElementFromNode,
-    registerOpenFilterMenu
+    registerOpenFilterMenu,
+    filterMenuOpen,
+    setFilterMenuOpen
   }
 }
 

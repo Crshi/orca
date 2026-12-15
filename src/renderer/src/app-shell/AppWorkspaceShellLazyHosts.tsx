@@ -1,5 +1,6 @@
-import { memo, Suspense, useRef } from 'react'
+import { memo, Suspense, useEffect, useRef, useState } from 'react'
 import { lazyWithRetry as lazy } from '@/app-shell/startup/lazy-with-retry'
+import { RightSidebar } from '@/components/right-sidebar/right-sidebar-preload'
 import { useAppStoreKey } from '@/store/use-app-store-keys'
 import { appStoreActions } from '@/store/actions'
 import { useTranslate } from '@/i18n/use-translate'
@@ -83,9 +84,11 @@ export function SharedBotPendingPageHost(): React.JSX.Element | null {
  * keeps header drag region, close button, resize handle, and panel-specific loading state interactive.
  */
 export function RightSidebarLoadingFallback({
-  layout
+  layout,
+  onResizingChange
 }: {
   layout: Pick<AppChromeLayout, 'appRailWidth' | 'showSidebar' | 'sidebarOpen' | 'sidebarWidth'>
+  onResizingChange?: (resizing: boolean) => void
 }): React.JSX.Element {
   const t = useTranslate()
   const savedWidth = useAppStoreKey('rightSidebarWidth')
@@ -112,6 +115,10 @@ export function RightSidebarLoadingFallback({
     setWidth: setRightSidebarWidth,
     onDraftWidthChange: announceDraftWidth
   })
+  useEffect(() => {
+    onResizingChange?.(isResizing)
+  }, [isResizing, onResizingChange])
+  useEffect(() => () => onResizingChange?.(false), [onResizingChange])
   const tabTitle = getRightSidebarTabLabel(rightSidebarTab, t)
 
   const closeButton = (
@@ -167,6 +174,59 @@ export function RightSidebarLoadingFallback({
         <div className="flex flex-col items-center w-10 min-w-[40px] bg-app-canvas side-activity-bar-windows-inset" />
       ) : null}
     </div>
+  )
+}
+
+/** Keeps an active loading-fallback resize gesture alive until mouseup before mounting the resolved RightSidebar. */
+export function RightSidebarLazyHost({
+  layout,
+  children
+}: {
+  layout: Pick<
+    AppChromeLayout,
+    'appRailWidth' | 'showSidebar' | 'sidebarOpen' | 'sidebarWidth' | 'rightSidebarOpen'
+  >
+  children: React.ReactNode
+}): React.JSX.Element | null {
+  const [chunkReady, setChunkReady] = useState(() =>
+    typeof RightSidebar.isLoaded === 'function' ? RightSidebar.isLoaded() : true
+  )
+  const [isFallbackResizing, setIsFallbackResizing] = useState(false)
+
+  useEffect(() => {
+    if (chunkReady || typeof RightSidebar.load !== 'function') {
+      return
+    }
+    let active = true
+    void RightSidebar.load().then(
+      () => {
+        if (active) {
+          setChunkReady(true)
+        }
+      },
+      () => {
+        if (active) {
+          setChunkReady(true)
+        }
+      }
+    )
+    return () => {
+      active = false
+    }
+  }, [chunkReady])
+
+  if (!chunkReady || isFallbackResizing) {
+    return layout.rightSidebarOpen ? (
+      <RightSidebarLoadingFallback layout={layout} onResizingChange={setIsFallbackResizing} />
+    ) : null
+  }
+
+  return (
+    <Suspense
+      fallback={layout.rightSidebarOpen ? <RightSidebarLoadingFallback layout={layout} /> : null}
+    >
+      {children}
+    </Suspense>
   )
 }
 

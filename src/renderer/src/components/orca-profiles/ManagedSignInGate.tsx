@@ -9,6 +9,10 @@ import type { OrcaManagedAuthGateState } from '../../../../shared/orca-profiles/
 import { isManagedAuthBlocked } from '../../../../shared/orca-profiles/orca-managed-auth-gate'
 import { OrcaSignInButton, OrcaSignInWaitNotice } from './OrcaSignInProgress'
 import { ManagedSignInGateStatusError } from './ManagedSignInGateStatusError'
+import {
+  ensureManagedAuthStatusRequest,
+  useManagedAuthStatusRetry
+} from './managed-auth-status-request'
 import { appStoreActions } from '@/store/actions'
 import { managedPolicyErrorText } from './managed-policy-error-copy'
 
@@ -84,20 +88,19 @@ export function ManagedSignInGate({
   const t = useTranslate()
   const authStatus = useAppStoreKey('orcaProfileAuthStatus')
   const authStatusError = useAppStoreKey('orcaProfileAuthStatusError')
-  const fetchAuthStatus = appStoreActions.fetchOrcaProfileAuthStatus
   const refreshAuth = appStoreActions.refreshCurrentOrcaProfileAuth
   const selectOrg = appStoreActions.selectOrcaProfileOrg
   const signOut = appStoreActions.signOutCurrentOrcaProfile
-  const [retryingStatus, setRetryingStatus] = useState(false)
+  const { retrying: retryingStatus, retry: retryAuthStatus } = useManagedAuthStatusRetry()
   const [refreshing, setRefreshing] = useState(false)
   const [switchingOrg, setSwitchingOrg] = useState(false)
   const [signingOut, setSigningOut] = useState(false)
 
   useEffect(() => {
     if (authStatus === null) {
-      void fetchAuthStatus()
+      void ensureManagedAuthStatusRequest()
     }
-  }, [authStatus, fetchAuthStatus])
+  }, [authStatus])
 
   if (authStatus === null && window.api.orcaProfiles?.initialManagedDevice === true) {
     if (authStatusError) {
@@ -106,12 +109,7 @@ export function ManagedSignInGate({
           contained={contained}
           error={authStatusError}
           retrying={retryingStatus}
-          onRetry={() => {
-            setRetryingStatus(true)
-            void fetchAuthStatus().finally(() => {
-              setRetryingStatus(false)
-            })
-          }}
+          onRetry={retryAuthStatus}
         />
       )
     }

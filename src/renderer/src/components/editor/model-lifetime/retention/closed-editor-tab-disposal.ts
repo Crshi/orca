@@ -88,17 +88,38 @@ export function disposeClosedEditorModels(
     }
   )
 }
-/** Closed dirty views retain the model owned by their kept record. */
-export function keptClosedEditorTabs<TModel>(
+/** Closed dirty views retain both their edit model and any captured diff models owned by that kept tab ID. */
+export function keptClosedEditorTabs<TModel extends { uri: { path: string } }>(
   pending: ReadonlyMap<string, ClosedEditorTab>,
   kept: EditorBufferKeptRecords | undefined,
   Uri: EditorModelUriFactory,
-  modelAt: (uri: string) => TModel | null
-): Map<ClosedEditorTab, TModel | null> {
-  const result = new Map<ClosedEditorTab, TModel | null>()
+  modelAt: (uri: string) => TModel | null,
+  candidateModels: ReadonlySet<TModel> = new Set()
+): Map<ClosedEditorTab, TModel[]> {
+  const result = new Map<ClosedEditorTab, TModel[]>()
+  if (!kept) {
+    return result
+  }
   for (const file of pending.values()) {
-    if (file.mode === 'edit' && kept && isKeptEditorBufferView(kept, file.id)) {
-      result.set(file, modelAt(toEditorModelUriWith(Uri, file.filePath, file.modelOwnerKey)))
+    if (!isKeptEditorBufferView(kept, file.id)) {
+      continue
+    }
+    if (file.mode === 'edit') {
+      const editModel = modelAt(toEditorModelUriWith(Uri, file.filePath, file.modelOwnerKey))
+      result.set(file, editModel ? [editModel] : [])
+    } else if (file.mode === 'diff') {
+      const { originalModelPathPrefix, modifiedModelPathPrefix } =
+        getDiffViewerMonacoModelPathPrefixes(file.id)
+      const diffModels: TModel[] = []
+      for (const candidate of candidateModels) {
+        if (
+          candidate.uri.path.startsWith(originalModelPathPrefix) ||
+          candidate.uri.path.startsWith(modifiedModelPathPrefix)
+        ) {
+          diffModels.push(candidate)
+        }
+      }
+      result.set(file, diffModels)
     }
   }
   return result

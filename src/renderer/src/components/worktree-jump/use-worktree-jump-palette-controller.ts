@@ -176,6 +176,7 @@ export function useWorktreeJumpPaletteController({
   const botScope = useWorktreeJumpPaletteBotScope({
     ...localState,
     visible,
+    hosted: Boolean(host),
     handleQueryChange: selectionLifecycle.handleQueryChange
   })
   const selectionActions = useWorktreeJumpPaletteSelectionActions({

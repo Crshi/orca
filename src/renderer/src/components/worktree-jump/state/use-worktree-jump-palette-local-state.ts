@@ -82,7 +82,7 @@ export function useWorktreeJumpPaletteLocalState({
   const previousWorktreeIdRef = useRef<string | null>(null)
   const previousActiveTabTypeRef = useRef<WorkspaceVisibleTabType>('terminal')
   const previousBrowserPageIdRef = useRef<string | null>(null)
-  const previousBrowserFocusTargetRef = useRef<'webview' | 'address-bar'>('webview')
+  const previousBrowserFocusTargetRef = useRef<'webview' | 'address-bar' | null>(null)
   const previousFocusElementRef = useRef<HTMLElement | null>(null)
   const activeGroupSnapshotRef = useRef<CmdJActiveGroupSnapshot | null>(null)
   const wasVisibleRef = useRef(false)

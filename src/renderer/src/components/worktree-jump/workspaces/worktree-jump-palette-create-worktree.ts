@@ -246,7 +246,10 @@ export function createWorktreeJumpPaletteWorktreeHandler({
           const linkedWorkItem = item
             ? { type: item.type, number: item.number, title: item.title, url: item.url }
             : null
-          queueMicrotask(() =>
+          queueMicrotask(() => {
+            if (!createLookupGuard.isCurrent(token)) {
+              return
+            }
             openModal('new-workspace-composer', {
               initialRepoId: repo.id,
               ...(linkedWorkItem
@@ -257,17 +260,20 @@ export function createWorktreeJumpPaletteWorktreeHandler({
                 : { prefilledName: trimmed }),
               telemetrySource: 'command_palette'
             })
-          )
+          })
         })
         .catch(() => {
           if (createLookupGuard.isCurrent(token)) {
-            queueMicrotask(() =>
+            queueMicrotask(() => {
+              if (!createLookupGuard.isCurrent(token)) {
+                return
+              }
               openModal('new-workspace-composer', {
                 initialRepoId: repo.id,
                 prefilledName: trimmed,
                 telemetrySource: 'command_palette'
               })
-            )
+            })
           }
         })
       return

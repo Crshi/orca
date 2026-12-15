@@ -1,4 +1,5 @@
 import type React from 'react'
+import type { NewWorkspaceComposerHostedDialog } from '../composer/hosted-composer-dialog-bridge'
 import type { useAppStore } from '@/store'
 import type { parseGitHubIssueOrPRLink } from '../../../../../shared/github/repositories/links'
 import type { GitHubWorkItem } from '../../../../../shared/github/work-items/work-item-types'
@@ -46,6 +47,9 @@ export type SmartWorkspaceNameFieldProps = {
   allowCrossRepoProjectAdd?: boolean
   crossRepoSwitchTarget?: 'project' | 'task-source'
   onActiveSourceModeChange?: (mode: SmartNameMode) => void
+  hostedDialog?: NewWorkspaceComposerHostedDialog
+  hostedBeforeNameExtra?: React.ReactNode
+  hostedAfterNameExtra?: React.ReactNode
 }
 
 export type SmartWorkspaceNameSelection = {

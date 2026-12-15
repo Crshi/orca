@@ -20,6 +20,26 @@ import {
 import { useTranslate } from '@/i18n/use-translate'
 import { WorktreeJumpPaletteExtraRow } from './worktree-jump-palette-extra-row'
 
+export function activateWorktreeJumpPaletteHintEntry(args: {
+  entry: Extract<PaletteListEntry, { type: 'hint' }>
+  renderKey: string
+  selectionItemIds: readonly string[]
+  listEl: HTMLElement | null
+  setSelectedItemId: (itemId: string) => void
+  inputEl: HTMLInputElement | null
+}): void {
+  const { entry, renderKey, selectionItemIds, listEl, setSelectedItemId, inputEl } = args
+  const previousIndex = selectionItemIds.indexOf(renderKey)
+  flushSync(() => entry.onSeeMore?.())
+  const expandedItemId = Array.from(listEl?.querySelectorAll<HTMLElement>('[cmdk-item]') ?? [])[
+    previousIndex
+  ]?.getAttribute('data-value')
+  if (expandedItemId) {
+    setSelectedItemId(expandedItemId)
+  }
+  inputEl?.focus()
+}
+
 export function WorktreeJumpPaletteEntry({
   entry,
   renderKey,
@@ -58,17 +78,16 @@ export function WorktreeJumpPaletteEntry({
     return (
       <CommandItem
         value={renderKey}
-        onSelect={() => {
-          const previousIndex = controller.selectionItemIds.indexOf(renderKey)
-          flushSync(() => entry.onSeeMore?.())
-          const expandedItemId = Array.from(
-            controller.listRef.current?.querySelectorAll<HTMLElement>('[cmdk-item]') ?? []
-          )[previousIndex]?.getAttribute('data-value')
-          if (expandedItemId) {
-            controller.setSelectedItemId(expandedItemId)
-          }
-          controller.inputRef.current?.focus()
-        }}
+        onSelect={() =>
+          activateWorktreeJumpPaletteHintEntry({
+            entry,
+            renderKey,
+            selectionItemIds: controller.selectionItemIds,
+            listEl: controller.listRef.current,
+            setSelectedItemId: controller.setSelectedItemId,
+            inputEl: controller.inputRef.current
+          })
+        }
         className={cn(
           'group mx-0.5 mt-1 min-h-0 gap-2 py-1.5 text-[12px] text-muted-foreground',
           'data-[selected=true]:bg-accent/60'

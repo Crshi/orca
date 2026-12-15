@@ -47,6 +47,7 @@ type NewWorkspaceComposerNameSectionProps = Pick<
   | 'baseBranch'
   | 'onBaseBranchChange'
   | 'startFromResetHint'
+  | 'hostedDialog'
 > & {
   onNamePlainEnter: () => void
 }
@@ -89,7 +90,8 @@ export function NewWorkspaceComposerNameSection({
   onOpenSelectedBranchWorkspace,
   baseBranch,
   onBaseBranchChange,
-  startFromResetHint
+  startFromResetHint,
+  hostedDialog
 }: NewWorkspaceComposerNameSectionProps): React.JSX.Element {
   const t = useTranslate()
   const inputId = useId()
@@ -101,63 +103,32 @@ export function NewWorkspaceComposerNameSection({
       smartNameMode: smartNameMode ?? 'smart',
       smartNameSelectionKind: smartNameSelection?.kind ?? null
     })
-  return (
-    <div className="min-w-0 space-y-1" data-contextual-tour-target="workspace-creation-name">
-      <div className="flex items-center justify-between gap-2">
-        <label
-          htmlFor={inputId}
-          className="min-w-0 truncate text-xs font-medium text-muted-foreground"
-        >
-          {selectedRepoIsGit
-            ? t('auto.components.NewWorkspaceComposerCard.ac3748dcda', 'Create From')
-            : t('auto.components.NewWorkspaceComposerCard.0ee17638fe', 'Workspace name')}{' '}
-          <span className="text-muted-foreground/70">
-            {t('auto.components.NewWorkspaceComposerCard.0c5d6a479c', '[Optional]')}
-          </span>
-        </label>
-        {showBaseRefPicker && onBaseBranchChange ? (
-          <ComposerBaseRefPicker
-            repoId={repoId}
-            baseBranch={baseBranch}
-            onBaseBranchChange={onBaseBranchChange}
-            resetHint={startFromResetHint}
-            readOnly={selectedRepoRequiresConnection}
-          />
-        ) : null}
-      </div>
-      <SmartWorkspaceNameField
-        inputId={inputId}
-        inputRef={nameInputRef}
-        repos={eligibleRepos}
-        selectedRepo={selectedRepo}
-        repoId={repoId}
-        onRepoChange={onRepoChange}
-        value={name}
-        onValueChange={onNameValueChange}
-        onGitHubItemSelect={onSmartGitHubItemSelect}
-        onGitLabItemSelect={onSmartGitLabItemSelect}
-        onBranchSelect={onSmartBranchSelect}
-        onLinearIssueSelect={onSmartLinearIssueSelect}
-        onJiraIssueSelect={onSmartJiraIssueSelect}
-        onOpenJiraSettings={onOpenJiraSettings}
-        selectedSource={smartNameSelection}
-        onClearSelectedSource={onClearSmartNameSelection}
-        githubSourceContext={smartNameGitHubSourceContext}
-        jiraSourceContext={smartNameJiraSourceContext}
-        disabled={selectedRepoRequiresConnection}
-        disabledPlaceholder={t(
-          'auto.components.NewWorkspaceComposerCard.connectProjectFirst',
-          'Connect this project first'
-        )}
-        textOnly={!selectedRepoIsGit}
-        branchesEnabled={branchesEnabled}
-        repoBackedSourcesDisabled={repoBackedSourcesDisabled}
-        repoBackedSearchRepos={repoBackedSearchRepos}
-        allowCrossRepoProjectAdd={allowSmartNameAddProject}
-        crossRepoSwitchTarget={smartNameRepoSwitchTarget}
-        onActiveSourceModeChange={onSmartNameModeChange}
-        onPlainEnter={onNamePlainEnter}
-      />
+  const headerRow = (
+    <div className="flex items-center justify-between gap-2">
+      <label
+        htmlFor={inputId}
+        className="min-w-0 truncate text-xs font-medium text-muted-foreground"
+      >
+        {selectedRepoIsGit
+          ? t('auto.components.NewWorkspaceComposerCard.ac3748dcda', 'Create From')
+          : t('auto.components.NewWorkspaceComposerCard.0ee17638fe', 'Workspace name')}{' '}
+        <span className="text-muted-foreground/70">
+          {t('auto.components.NewWorkspaceComposerCard.0c5d6a479c', '[Optional]')}
+        </span>
+      </label>
+      {showBaseRefPicker && onBaseBranchChange ? (
+        <ComposerBaseRefPicker
+          repoId={repoId}
+          baseBranch={baseBranch}
+          onBaseBranchChange={onBaseBranchChange}
+          resetHint={startFromResetHint}
+          readOnly={selectedRepoRequiresConnection}
+        />
+      ) : null}
+    </div>
+  )
+  const afterContent = (
+    <>
       {forkPushWarning ? (
         <p className="flex items-start gap-1.5 text-[11px] text-yellow-600 dark:text-yellow-500">
           <AlertTriangle className="mt-0.5 size-3 shrink-0" aria-hidden="true" />
@@ -186,6 +157,54 @@ export function NewWorkspaceComposerNameSection({
           </div>
         </div>
       </div>
+    </>
+  )
+  const field = (
+    <SmartWorkspaceNameField
+      inputId={inputId}
+      inputRef={nameInputRef}
+      repos={eligibleRepos}
+      selectedRepo={selectedRepo}
+      repoId={repoId}
+      onRepoChange={onRepoChange}
+      value={name}
+      onValueChange={onNameValueChange}
+      onGitHubItemSelect={onSmartGitHubItemSelect}
+      onGitLabItemSelect={onSmartGitLabItemSelect}
+      onBranchSelect={onSmartBranchSelect}
+      onLinearIssueSelect={onSmartLinearIssueSelect}
+      onJiraIssueSelect={onSmartJiraIssueSelect}
+      onOpenJiraSettings={onOpenJiraSettings}
+      selectedSource={smartNameSelection}
+      onClearSelectedSource={onClearSmartNameSelection}
+      githubSourceContext={smartNameGitHubSourceContext}
+      jiraSourceContext={smartNameJiraSourceContext}
+      disabled={selectedRepoRequiresConnection}
+      disabledPlaceholder={t(
+        'auto.components.NewWorkspaceComposerCard.connectProjectFirst',
+        'Connect this project first'
+      )}
+      textOnly={!selectedRepoIsGit}
+      branchesEnabled={branchesEnabled}
+      repoBackedSourcesDisabled={repoBackedSourcesDisabled}
+      repoBackedSearchRepos={repoBackedSearchRepos}
+      allowCrossRepoProjectAdd={allowSmartNameAddProject}
+      crossRepoSwitchTarget={smartNameRepoSwitchTarget}
+      onActiveSourceModeChange={onSmartNameModeChange}
+      onPlainEnter={onNamePlainEnter}
+      hostedDialog={hostedDialog}
+      hostedBeforeNameExtra={hostedDialog ? headerRow : undefined}
+      hostedAfterNameExtra={hostedDialog ? afterContent : undefined}
+    />
+  )
+  if (hostedDialog) {
+    return field
+  }
+  return (
+    <div className="min-w-0 space-y-1" data-contextual-tour-target="workspace-creation-name">
+      {headerRow}
+      {field}
+      {afterContent}
     </div>
   )
 }

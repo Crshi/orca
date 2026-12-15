@@ -1,4 +1,11 @@
-import React, { useCallback, useImperativeHandle, useMemo, useState } from 'react'
+import React, {
+  useCallback,
+  useEffect,
+  useImperativeHandle,
+  useMemo,
+  useRef,
+  useState
+} from 'react'
 import { ChevronRight, ListFilter, X } from 'lucide-react'
 import { Command, CommandGroup, CommandItem, CommandList } from '@/components/ui/command'
 import { Tooltip, TooltipContent, TooltipTrigger } from '@/components/ui/tooltip'
@@ -6,6 +13,7 @@ import { Button } from '@/components/ui/button'
 import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover'
 import { useTranslate } from '@/i18n/use-translate'
 import { useUiLanguageRevision } from '@/i18n/use-ui-language-revision'
+import type { CmdJQueuedCommand } from '@/lib/workspace/search/palette/cmd-j-row-index-jump'
 import { hasPaletteFilterChoices, type PaletteFilterModel } from './palette-filter-options'
 import {
   addPaletteFilterValues,
@@ -62,7 +70,37 @@ function CategoryRoot({
 
 export type PaletteFilterMenuHandle = {
   /** Opens the menu as a trigger click would; false when there is nothing to open. */
-  open: () => boolean
+  open: (queuedCommands?: readonly CmdJQueuedCommand[]) => boolean
+}
+
+function replayQueuedCommandsInFilterPopover(
+  popoverEl: HTMLElement,
+  commands: readonly CmdJQueuedCommand[]
+): void {
+  const commandRoot = popoverEl.querySelector<HTMLElement>('[cmdk-root]') ?? popoverEl
+  for (const command of commands) {
+    if (command.kind === 'nav') {
+      const key =
+        command.action === 'next'
+          ? 'ArrowDown'
+          : command.action === 'prev'
+            ? 'ArrowUp'
+            : command.action === 'first'
+              ? 'Home'
+              : command.action === 'last'
+                ? 'End'
+                : command.action === 'page-down'
+                  ? 'PageDown'
+                  : 'PageUp'
+      commandRoot.dispatchEvent(
+        new KeyboardEvent('keydown', { key, bubbles: true, cancelable: true })
+      )
+    } else if (command.kind === 'activate') {
+      commandRoot.dispatchEvent(
+        new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true })
+      )
+    }
+  }
 }
 
 export default function PaletteFilterMenu({
@@ -70,6 +108,7 @@ export default function PaletteFilterMenu({
   model,
   filter,
   onFilterChange,
+  onOpenChange,
   onRequestInputFocus,
   portalContainer,
   pausedReason = null
@@ -78,6 +117,7 @@ export default function PaletteFilterMenu({
   model: PaletteFilterModel
   filter: PaletteFilterState
   onFilterChange: (next: PaletteFilterState) => void
+  onOpenChange?: (open: boolean) => void
   onRequestInputFocus: () => void
   portalContainer: HTMLElement | null
   /** Set while filters don't apply (showing only bots): the trigger keeps its count but never opens. */
@@ -88,6 +128,8 @@ export default function PaletteFilterMenu({
   const [open, setOpen] = useState(false)
   const [activeField, setActiveField] = useState<PaletteFilterField | null>(null)
   const [optionQuery, setOptionQuery] = useState('')
+  const popoverContentRef = useRef<HTMLDivElement | null>(null)
+  const queuedCommandsRef = useRef<readonly CmdJQueuedCommand[]>([])
 
   const groups = useMemo<PaletteFilterGroup[]>(() => {
     const entries: PaletteFilterGroup[] = []
@@ -127,7 +169,9 @@ export default function PaletteFilterMenu({
   const handleOpenChange = useCallback(
     (nextOpen: boolean) => {
       setOpen(nextOpen)
+      onOpenChange?.(nextOpen)
       if (!nextOpen) {
+        queuedCommandsRef.current = []
         resetMenuState()
         return
       }
@@ -135,16 +179,32 @@ export default function PaletteFilterMenu({
         setActiveField(groups[0].field)
       }
     },
-    [groups, resetMenuState]
+    [groups, onOpenChange, resetMenuState]
   )
+
+  useEffect(() => {
+    if (!open || queuedCommandsRef.current.length === 0) {
+      return
+    }
+    const frame = requestAnimationFrame(() => {
+      const popoverEl = popoverContentRef.current
+      const pending = queuedCommandsRef.current
+      queuedCommandsRef.current = []
+      if (popoverEl && pending.length > 0) {
+        replayQueuedCommandsInFilterPopover(popoverEl, pending)
+      }
+    })
+    return () => cancelAnimationFrame(frame)
+  }, [open])
 
   useImperativeHandle(
     ref,
     () => ({
-      open: () => {
+      open: (queuedCommands) => {
         if (pausedReason || !hasPaletteFilterChoices(model)) {
           return false
         }
+        queuedCommandsRef.current = queuedCommands ?? []
         handleOpenChange(true)
         return true
       }
@@ -238,6 +298,7 @@ export default function PaletteFilterMenu({
         </Button>
       </PopoverTrigger>
       <PopoverContent
+        ref={popoverContentRef}
         align="end"
         sideOffset={6}
         portalContainer={portalContainer}

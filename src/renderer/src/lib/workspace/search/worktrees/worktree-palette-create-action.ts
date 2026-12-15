@@ -43,11 +43,13 @@ export function isWorktreePaletteCreateActivationAllowed(args: {
 type WorktreePaletteSelectionCandidateEntry = {
   id: string
   type: string
+  result?: unknown
 }
 
 // Include every rendered item type or keyboard navigation’s includes guard snaps its highlight to top, leaving mouse-only rows.
 const SELECTABLE_ENTRY_TYPES = [
   'worktree',
+  'task',
   'create-worktree',
   'settings',
   'quick-action',
@@ -69,7 +71,19 @@ export function isSelectableWorktreePaletteEntry(
 ): entry is WorktreePaletteSelectionCandidateEntry & {
   type: WorktreePaletteSelectableEntryType
 } {
-  return SELECTABLE_ENTRY_TYPE_SET.has(entry.type)
+  if (!SELECTABLE_ENTRY_TYPE_SET.has(entry.type)) {
+    return false
+  }
+  if (
+    entry.type === 'quick-action' &&
+    typeof entry.result === 'object' &&
+    entry.result !== null &&
+    'disabled' in entry.result &&
+    entry.result.disabled === true
+  ) {
+    return false
+  }
+  return true
 }
 
 export function getWorktreePaletteSelectionItemIds<
