@@ -161,15 +161,26 @@ class BrowserSessionRegistry {
     ) {
       return
     }
-    if (localProfile) {
-      void this.ensureSessionInitialized(profile.partition).catch((error: unknown) => {
-        console.warn('[browser-session] Deferred session init failed on extension attach:', error)
-      })
-      if (this.isPartitionDeferred(profile.partition)) {
-        return
-      }
+    const attach = (): void =>
+      attachBrowserExtensionsToProfileSession(profile, this.getEnabledExtensionIds(profileId))
+    if (localProfile && this.needsSessionInitialization(profile.partition)) {
+      void this.ensureSessionInitialized(profile.partition).then(
+        () => {
+          if (
+            this.profiles.get(profileId)?.partition === profile.partition &&
+            isBrowserExtensionSupportEnabled() &&
+            !getBrowserExtensionSessionForProfile(profileId)
+          ) {
+            attach()
+          }
+        },
+        (error: unknown) => {
+          console.warn('[browser-session] Deferred session init failed on extension attach:', error)
+        }
+      )
+      return
     }
-    attachBrowserExtensionsToProfileSession(profile, this.getEnabledExtensionIds(profileId))
+    attach()
   }
 
   /** A remote page's session uses its local profile's list. */
