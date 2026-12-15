@@ -4,6 +4,7 @@ import type { DesktopCore } from '../../core-desktop/desktop-core'
 import type { Store } from '../../persistence/loading-store/store'
 import type { PluginBundledBootstrapCoordinator } from '../../plugins/bootstrap/plugin-bundled-bootstrap-coordinator'
 import type { PluginService } from '../../plugins/plugin-service'
+import { isPluginSystemEffectivelyEnabled } from './idle-plugin-inventory'
 
 /** Defers loading bundled-plugin bootstrap and retirement helpers until plugins are enabled. */
 export function createLazyBundledPluginBootstrapRequester(
@@ -30,7 +31,7 @@ export function createLazyBundledPluginBootstrapRequester(
           root: bundledPluginRoot,
           userDataPath: app.getPath('userData'),
           hostVersion: pluginHostVersion(app.getVersion()),
-          isEnabled: () => store.getSettings().pluginSystemEnabled === true,
+          isEnabled: () => isPluginSystemEffectivelyEnabled(store.getSettings()),
           blockedPluginReason: (pluginKey) => core.pluginKillListService?.reason(pluginKey) ?? null,
           // Why: a retired bundled plugin must not leave consent, theme choices or frame storage behind.
           beforeRetire: (pluginKey) => clearRemovedPluginSettings(store, pluginKey),
@@ -42,7 +43,7 @@ export function createLazyBundledPluginBootstrapRequester(
     ))
 
   return (): void => {
-    if (store.getSettings().pluginSystemEnabled !== true) {
+    if (!isPluginSystemEffectivelyEnabled(store.getSettings())) {
       return
     }
     void getCoordinator()
