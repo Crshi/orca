@@ -1,8 +1,8 @@
 import { useCallback, useEffect, useLayoutEffect, useRef } from 'react'
 import { useListedDomainParserReady } from '@/components/tab-bar/create-entry/tab-create-entry-url-classification'
 import {
-  clearPendingCmdJPreviousFocus,
-  peekPendingCmdJPreviousFocus
+  clearPendingCmdJCommands,
+  getCmdJModalSession
 } from '@/lib/workspace/search/palette/cmd-j-row-index-jump'
 import {
   ORCA_BROWSER_FOCUS_REQUEST_EVENT,
@@ -93,27 +93,28 @@ export function useWorktreeJumpPaletteSelectionLifecycle({
       createLookupGuard.invalidate()
       const appState = useAppStore.getState()
       activeGroupSnapshotRef.current = captureCmdJActiveGroupSnapshot(appState, activeWorktreeId)
-      previousWorktreeIdRef.current = activeWorktreeId
-      previousActiveTabTypeRef.current = activeTabType
+      const sessionSnapshot = getCmdJModalSession()
+      previousWorktreeIdRef.current = sessionSnapshot?.previousWorktreeId ?? activeWorktreeId
+      previousActiveTabTypeRef.current = sessionSnapshot?.previousActiveTabType ?? activeTabType
       previousBrowserPageIdRef.current =
-        activeWorktreeId && activeTabType === 'browser'
+        sessionSnapshot?.previousBrowserPageId ??
+        (activeWorktreeId && activeTabType === 'browser'
           ? ((browserTabsByWorktree[activeWorktreeId] ?? []).find(
               (workspace) => workspace.id === activeBrowserTabId
             )?.activePageId ?? null)
-          : null
-      const coldPreviousFocus = peekPendingCmdJPreviousFocus()
-      clearPendingCmdJPreviousFocus()
+          : null)
       const activeEl =
-        coldPreviousFocus ??
+        sessionSnapshot?.previousFocusElement ??
         (document.activeElement instanceof HTMLElement && document.activeElement !== document.body
           ? document.activeElement
           : null)
       previousBrowserFocusTargetRef.current =
-        activeTabType === 'browser' &&
+        sessionSnapshot?.previousBrowserFocusTarget ??
+        (activeTabType === 'browser' &&
         activeEl !== null &&
         activeEl.closest('[data-orca-browser-address-bar="true"]')
           ? 'address-bar'
-          : 'webview'
+          : 'webview')
       previousFocusElementRef.current = activeEl
       skipRestoreFocusRef.current = false
       latestQueryRef.current = liveQueryRef.current
@@ -216,6 +217,7 @@ export function useWorktreeJumpPaletteSelectionLifecycle({
     (nextQuery: string) => {
       latestQueryRef.current = nextQuery
       selectionMovedByUserRef.current = false
+      clearPendingCmdJCommands()
       setQuery(nextQuery)
       setSelectedItemId('')
       setExpandedSectionCaps({})
@@ -246,8 +248,10 @@ export function useWorktreeJumpPaletteSelectionLifecycle({
       if (open) {
         return
       }
+      const ownedByModalSession = getCmdJModalSession() !== null
       closeModal()
-      if (skipRestoreFocusRef.current) {
+      // Modal-session closeModal() already performs browser & fallback focus restoration for all cancellations.
+      if (ownedByModalSession || skipRestoreFocusRef.current) {
         return
       }
       if (previousActiveTabTypeRef.current === 'browser' && previousBrowserPageIdRef.current) {

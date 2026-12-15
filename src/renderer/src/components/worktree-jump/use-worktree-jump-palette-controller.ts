@@ -19,6 +19,7 @@ import { useWorktreeJumpPaletteBotScopeEntries } from './worktree-jump-palette-b
 import { useWorkspaceEmojiShortcodeInput } from '@/components/workspace-emoji/useWorkspaceEmojiShortcodeInput'
 import { usePaletteSearchEvaluationContext } from '@/lib/workspace/search/palette/use-palette-search-evaluation-context'
 import type { WorktreePaletteRequestGuard } from '@/lib/workspace/search/worktrees/worktree-palette-create-action'
+import type { WorktreeJumpPaletteHostBridge } from './worktree-jump-palette-host-bridge'
 import { useMemo } from 'react'
 
 export function useWorktreeJumpPaletteController({
@@ -26,16 +27,18 @@ export function useWorktreeJumpPaletteController({
   lingering,
   resultsReady,
   revealResultsNow,
-  createLookupGuard
+  createLookupGuard,
+  host
 }: {
   visible: boolean
   lingering: boolean
   resultsReady: boolean
   revealResultsNow: () => void
   createLookupGuard: WorktreePaletteRequestGuard
+  host?: WorktreeJumpPaletteHostBridge
 }) {
   const storeState = useWorktreeJumpPaletteStoreState({ visible, lingering, resultsReady })
-  const localState = useWorktreeJumpPaletteLocalState({ createLookupGuard, visible })
+  const localState = useWorktreeJumpPaletteLocalState({ createLookupGuard, visible, host })
   // Showing only bots, every other section keeps the inputs it had, so none of its work reruns.
   const scoped = localState.scope === 'bots'
   const othersLocal = scoped
@@ -196,6 +199,7 @@ export function useWorktreeJumpPaletteController({
     ...worktrees,
     ...quickActions,
     ...sections,
+    ...listEntries,
     ...selectionLifecycle,
     ...selectionActions,
     ...taskUrl

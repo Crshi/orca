@@ -4,6 +4,7 @@ import type { editor as monacoEditor } from 'monaco-editor'
 import { renderDiffCommentDraftCard } from './diff-comment-zone-card'
 import { remapDiffCommentDraft } from './diff-comment-draft-remap'
 import { useEditorScopedDraftProtection } from './active-diff-comment-drafts'
+import { runProtectedDiffCommentSubmit } from './diff-comment-draft-submit'
 import {
   createDiffCommentDraftZoneEntry,
   resizeDiffCommentZone,
@@ -57,6 +58,8 @@ export function useDiffCommentDraftZone({
   const draftZoneRef = useRef<DraftZoneEntry | null>(null)
   // Retain the only draft copy between card teardown and replacement.
   const pendingDraftRef = useRef<CarriedDiffCommentDraft | null>(null)
+  // Keep in-flight submissions protected from parking across model-identity swaps until they settle.
+  const inFlightSubmissionsRef = useRef<Map<object, CarriedDiffCommentDraft>>(new Map())
   const previousModelIdentityRef = useRef(monacoModelIdentity)
   const reanchorFrameRef = useRef<number | null>(null)
   const onAddCommentClickRef = useRef<
@@ -71,15 +74,22 @@ export function useDiffCommentDraftZone({
   const setDraftProtection = useEditorScopedDraftProtection(editor ? getEditorDomNode : null)
   const syncDraftProtection = useCallback(
     (node?: Element | null): void => {
-      setDraftProtection(draftZoneRef.current !== null || pendingDraftRef.current !== null, node)
+      setDraftProtection(
+        draftZoneRef.current !== null ||
+          pendingDraftRef.current !== null ||
+          inFlightSubmissionsRef.current.size > 0,
+        node
+      )
     },
     [setDraftProtection]
   )
 
   useEffect(() => {
     unmountedRef.current = false
+    const inFlightSubmissions = inFlightSubmissionsRef.current
     return () => {
       unmountedRef.current = true
+      inFlightSubmissions.clear()
     }
   }, [])
 
@@ -186,27 +196,19 @@ export function useDiffCommentDraftZone({
             if (!createComment) {
               return false
             }
-            entry.submitting = true
-            let succeeded = false
-            try {
-              const result = await createComment({
-                lineNumber: draft.lineNumber,
-                startLine: draft.startLine,
-                body
-              })
-              succeeded = result !== false
-              return result
-            } finally {
-              entry.submitting = false
-              if (succeeded) {
-                if (draftZoneRef.current === entry) {
-                  // Restore Monaco focus only if this card still owns it when the save settles.
-                  disposeDraftZone(entry.domNode.contains(document.activeElement))
-                }
-              } else if (draftZoneRef.current !== entry) {
-                restoreFailedSubmit(snapshotDiffCommentDraft(entry))
-              }
-            }
+            return runProtectedDiffCommentSubmit({
+              entry,
+              lineNumber: draft.lineNumber,
+              startLine: draft.startLine,
+              body,
+              createComment,
+              inFlightSubmissions: inFlightSubmissionsRef.current,
+              editorDomNode: editor.getDomNode?.() ?? null,
+              isCurrentEntry: () => draftZoneRef.current === entry,
+              disposeDraftZone,
+              restoreFailedSubmit,
+              syncDraftProtection
+            })
           }
         })
       })

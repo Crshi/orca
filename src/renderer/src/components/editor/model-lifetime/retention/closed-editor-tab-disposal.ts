@@ -1,5 +1,8 @@
 import type { OpenFile } from '@/store/slices/editor/types/open-file'
-import { scrollTopCache } from '@/components/editor/model-lifetime/retention/editor-view-state-cache'
+import {
+  scrollTopCache,
+  unpinEditorViewStateOwner
+} from '@/components/editor/model-lifetime/retention/editor-view-state-cache'
 import {
   disposeUnattachedMonacoModelsByPathPrefixes,
   forgetDiffViewerModelPaths,
@@ -8,7 +11,7 @@ import {
   type MonacoModelRegistry,
   type DisposableMonacoModel
 } from '../../diff/monaco-view/diff-monaco-model-disposal'
-import { toEditorModelUri } from '../identity/editor-model-uri'
+import { toEditorModelUriWith, type EditorModelUriFactory } from '../identity/editor-model-uri-core'
 import {
   isKeptEditorBufferView,
   type EditorBufferKeptRecords
@@ -18,9 +21,13 @@ export type ClosedEditorTab = Pick<OpenFile, 'id' | 'mode' | 'filePath'> & {
   modelOwnerKey?: string
 }
 
+type ClosedEditorMonacoRegistry = MonacoModelRegistry & {
+  Uri: MonacoModelRegistry['Uri'] & EditorModelUriFactory
+}
+
 // One registry sweep avoids quadratic close-all work.
 export function disposeClosedEditorModels(
-  monacoRegistry: MonacoModelRegistry,
+  monacoRegistry: ClosedEditorMonacoRegistry,
   closedFiles: readonly ClosedEditorTab[],
   onAttachedModel?: (model: DisposableMonacoModel, file: ClosedEditorTab) => void,
   isStillClosed: (file: ClosedEditorTab) => boolean = () => true
@@ -35,6 +42,7 @@ export function disposeClosedEditorModels(
       return
     }
     forgetDiffViewerModelPaths(owner.id)
+    unpinEditorViewStateOwner(owner.id)
     const { originalModelPathPrefix, modifiedModelPathPrefix } =
       getDiffViewerMonacoModelPathPrefixes(owner.id)
     diffFilesByPrefix.set(originalModelPathPrefix, owner)
@@ -48,9 +56,12 @@ export function disposeClosedEditorModels(
     if (!isStillClosed(closedFile)) {
       continue
     }
+    unpinEditorViewStateOwner(closedFile.id)
     if (closedFile.mode === 'edit') {
       const model = monacoRegistry.editor.getModel(
-        monacoRegistry.Uri.parse(toEditorModelUri(closedFile.filePath, closedFile.modelOwnerKey))
+        monacoRegistry.Uri.parse(
+          toEditorModelUriWith(monacoRegistry.Uri, closedFile.filePath, closedFile.modelOwnerKey)
+        )
       )
       if (model?.isAttachedToEditor()) {
         onAttachedModel?.(model, closedFile)
@@ -81,12 +92,13 @@ export function disposeClosedEditorModels(
 export function keptClosedEditorTabs<TModel>(
   pending: ReadonlyMap<string, ClosedEditorTab>,
   kept: EditorBufferKeptRecords | undefined,
+  Uri: EditorModelUriFactory,
   modelAt: (uri: string) => TModel | null
 ): Map<ClosedEditorTab, TModel | null> {
   const result = new Map<ClosedEditorTab, TModel | null>()
   for (const file of pending.values()) {
     if (file.mode === 'edit' && kept && isKeptEditorBufferView(kept, file.id)) {
-      result.set(file, modelAt(toEditorModelUri(file.filePath, file.modelOwnerKey)))
+      result.set(file, modelAt(toEditorModelUriWith(Uri, file.filePath, file.modelOwnerKey)))
     }
   }
   return result
@@ -97,11 +109,14 @@ export function createFencedMonacoRegistry<
   TUri
 >(
   registry: {
-    Uri: { parse(value: string): TUri; isUri(value: unknown): value is TUri }
+    Uri: EditorModelUriFactory & {
+      parse(value: string): TUri
+      isUri(value: unknown): value is TUri
+    }
     editor: { getModel(uri: TUri): TModel | null }
   },
   models: ReadonlySet<TModel>
-): MonacoModelRegistry {
+): ClosedEditorMonacoRegistry {
   return {
     Uri: registry.Uri,
     editor: {

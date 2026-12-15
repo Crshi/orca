@@ -1,4 +1,5 @@
 import { advanceBotPaletteGeneration } from '@/components/bots/reveal-bot-sidebar-row'
+import { markCmdJSessionSkipRestoreFocus } from '@/lib/workspace/search/palette/cmd-j-row-index-jump'
 import type { WorktreeJumpPaletteBotScope } from '../use-worktree-jump-palette-bot-scope'
 import { skipPaletteExitAnimation } from './worktree-jump-palette-exit-animation'
 import { useWorktreeJumpPaletteTaskSelection } from '../tasks/use-worktree-jump-palette-task-selection'
@@ -65,6 +66,7 @@ export function useWorktreeJumpPaletteSelectionActions({
   // Why: the selection moves focus itself, so closing must not restore the prior target.
   const dismissForSelection = useCallback(() => {
     skipRestoreFocusRef.current = true
+    markCmdJSessionSkipRestoreFocus()
     skipPaletteExitAnimation()
     closeModal()
     setSelectedItemId('')

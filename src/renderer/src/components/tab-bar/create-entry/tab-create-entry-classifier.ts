@@ -261,8 +261,11 @@ export function getTabEntryOptions(
   if (domainReadiness === 'loading') {
     return [
       blockedOption(
-        'loading',
-        t('auto.components.tab.bar.tab.create.entry.classifier.097a982ee0', 'Loading files...')
+        'domain-loading',
+        t(
+          'auto.components.tab.bar.tab.create.entry.classifier.checkingDomain',
+          'Checking domain...'
+        )
       )
     ]
   }
@@ -271,10 +274,10 @@ export function getTabEntryOptions(
       ? toOptions(existingFiles, actionLimit)
       : [
           blockedOption(
-            'invalid-url',
+            'domain-lookup-failed',
             t(
-              'auto.components.tab.bar.tab.create.entry.classifier.90eb94dc48',
-              'Enter an http:// or https:// URL.'
+              'auto.components.tab.bar.tab.create.entry.classifier.domainLookupFailed',
+              'Could not verify domain. Enter an http:// or https:// URL.'
             )
           )
         ]

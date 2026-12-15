@@ -43,10 +43,12 @@ import {
 } from './diff-model-line-ending'
 import { useOpenFileNewModelLineEnding } from '../../model-lifetime/buffer-text/editor-new-model-line-ending'
 import { useDiffViewerEditorOptions } from './use-diff-viewer-editor-options'
+import { useDiffViewerOptionSync } from './use-diff-viewer-option-sync'
 import { diffModifiedFileText } from './diff-model-file-text'
 import { withoutByteOrderMark } from '../../../../../../shared/text/byte-order-mark'
 import { appStoreActions } from '@/store/actions'
 import { useEditorAutoFocusOwnerRef } from '../../commands/editor-command-owner-context'
+import { useMountedEditorPendingFocus } from '../../commands/pending-editor-focus-request'
 
 export default function DiffViewer({
   modelKey,
@@ -81,12 +83,10 @@ export default function DiffViewer({
     worktreeId,
     noteSource
   )
-  const addDiffComment = appStoreActions.addDiffComment
-  const deleteDiffComment = appStoreActions.deleteDiffComment
+  const { addDiffComment, deleteDiffComment, updateDiffComment, setScrollToDiffCommentId } =
+    appStoreActions
   const language = usePluginSyntaxLanguage(filePath, coreLanguage)
-  const updateDiffComment = appStoreActions.updateDiffComment
   const scrollToDiffCommentId = useAppStoreKey('scrollToDiffCommentId')
-  const setScrollToDiffCommentId = appStoreActions.setScrollToDiffCommentId
   const diffComments = useMemo(() => {
     const matchesPath = pathSpellingMatcher(
       relativePath,
@@ -152,11 +152,7 @@ export default function DiffViewer({
       body: string
     }): Promise<boolean> => {
       if (onAddLineComment) {
-        return onAddLineComment({
-          lineNumber,
-          startLine,
-          body
-        })
+        return onAddLineComment({ lineNumber, startLine, body })
       }
       if (!worktreeId) {
         return false
@@ -355,37 +351,41 @@ export default function DiffViewer({
     ]
   )
 
+  const focusMountedDiffEditor = useCallback(() => {
+    const diffEditor = diffEditorRef.current
+    if (diffEditor) {
+      ;(editable ? diffEditor.getModifiedEditor() : diffEditor).focus()
+    }
+  }, [editable])
+  useMountedEditorPendingFocus({
+    mounted: modifiedEditor !== null && !renderLimit.limited,
+    fileId: modelOwnerKey ?? modelKey,
+    worktreeId,
+    viewStateId: viewStateId ?? modelKey,
+    autoFocusOwnerRef,
+    focus: focusMountedDiffEditor
+  })
+
   // Snapshot on layout cleanup before unmount, avoiding scroll-time writes.
   useLayoutEffect(() => {
-    return () => snapshotDiffViewState(diffEditorRef.current, modelKey)
-  }, [modelKey])
+    return () => snapshotDiffViewState(diffEditorRef.current, modelKey, modelOwnerKey ?? modelKey)
+  }, [modelKey, modelOwnerKey])
 
-  useEffect(() => {
-    cancelAnimationFrame(wordWrapMountFrameRef.current)
-    const diffEditor = diffEditorRef.current
-    if (!diffEditor) {
-      return () => {
-        cancelAnimationFrame(wordWrapMountFrameRef.current)
-      }
-    }
-    lineNumberOptionsSubRef.current?.dispose()
-    lineNumberOptionsSubRef.current = applyDiffEditorLineNumberOptions(diffEditor, sideBySide)
-    wordWrapOptionsSubRef.current?.dispose()
-    wordWrapOptionsSubRef.current = syncDiffEditorOriginalWordWrap(diffEditor, diffWordWrap)
-    return () => {
-      cancelAnimationFrame(wordWrapMountFrameRef.current)
-      lineNumberOptionsSubRef.current?.dispose()
-      lineNumberOptionsSubRef.current = null
-      wordWrapOptionsSubRef.current?.dispose()
-      wordWrapOptionsSubRef.current = null
-    }
-  }, [diffWordWrap, sideBySide])
+  useDiffViewerOptionSync({
+    diffEditorRef,
+    wordWrapMountFrameRef,
+    lineNumberOptionsSubRef,
+    wordWrapOptionsSubRef,
+    sideBySide,
+    diffWordWrap
+  })
 
   const editorOptions = useDiffViewerEditorOptions(language, editable, sideBySide, diffWordWrap)
 
   return (
     // Why: the overview ruler column is unpainted; it shows this editor surface, not the app's.
     <div
+      data-editor-monaco-surface={renderLimit.limited ? undefined : 'true'}
       className={`flex flex-col flex-1 min-h-0 ${renderLimit.limited ? '' : MONACO_CARD_INSET_CLASS}`}
     >
       <div className="flex-1 min-h-0 relative">

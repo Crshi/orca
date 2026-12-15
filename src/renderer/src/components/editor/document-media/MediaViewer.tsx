@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from 'react'
 import { useTranslate } from '@/i18n/use-translate'
 import { isPairedWebClientWindow } from '@/app-shell/chrome/desktop-window-chrome'
+import { useActiveEditorTransientDraft } from '@/components/diff-comments/active-diff-comment-drafts'
 import type { RuntimeFileReadArgs } from '@/runtime/files/runtime-file-client-types'
 import { BinaryFileDefaultAppButton } from './BinaryFileDefaultAppButton'
 import {
@@ -24,13 +25,21 @@ export default function MediaViewer({
   playbackCacheKey?: string | null
 }): React.JSX.Element {
   const t = useTranslate()
+  const containerRef = useRef<HTMLDivElement>(null)
   const mediaRef = useRef<HTMLMediaElement>(null)
   const [failed, setFailed] = useState(false)
+  const [isPlaying, setIsPlaying] = useState(false)
+  // Keep hidden tabs with actively playing audio/video mounted so parking never cuts playback.
+  useActiveEditorTransientDraft(isPlaying, containerRef)
   useEffect(() => {
     const media = mediaRef.current
     if (!media) {
       return
     }
+    const syncPlaying = (): void => {
+      setIsPlaying(!media.paused && !media.ended)
+    }
+    syncPlaying()
     let lastSyncedVolume = { ...mediaVolumePreference }
     media.volume = lastSyncedVolume.volume
     media.muted = lastSyncedVolume.muted
@@ -52,11 +61,20 @@ export default function MediaViewer({
     }
     media.addEventListener('volumechange', saveVolume)
     media.addEventListener('loadedmetadata', restorePlayback, { once: true })
+    media.addEventListener('play', syncPlaying)
+    media.addEventListener('playing', syncPlaying)
+    media.addEventListener('pause', syncPlaying)
+    media.addEventListener('ended', syncPlaying)
     // Strict Mode replays cleanup while retaining the DOM element.
     media.src = src
     return () => {
       media.removeEventListener('volumechange', saveVolume)
       media.removeEventListener('loadedmetadata', restorePlayback)
+      media.removeEventListener('play', syncPlaying)
+      media.removeEventListener('playing', syncPlaying)
+      media.removeEventListener('pause', syncPlaying)
+      media.removeEventListener('ended', syncPlaying)
+      setIsPlaying(false)
       // volumechange is queued, so a change made right before leaving may not have fired yet.
       if (media.volume !== lastSyncedVolume.volume || media.muted !== lastSyncedVolume.muted) {
         saveVolume()
@@ -85,7 +103,11 @@ export default function MediaViewer({
     onError: (): void => setFailed(true)
   }
   return (
-    <div className="flex h-full min-h-0 flex-col bg-background" data-orca-media-viewer>
+    <div
+      ref={containerRef}
+      className="flex h-full min-h-0 flex-col bg-background"
+      data-orca-media-viewer
+    >
       <div className="flex min-h-0 flex-1 items-center justify-center p-4">
         {failed ? (
           <p className="text-sm text-muted-foreground" role="alert">

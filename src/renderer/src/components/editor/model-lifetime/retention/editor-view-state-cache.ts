@@ -1,23 +1,113 @@
 import type { editor, ISelection } from 'monaco-editor'
+import type {
+  PanZoomSize,
+  PanZoomView
+} from '../../../../../../shared/document-preview/pan-zoom-view'
 
-// Sixty-four entries preserves scroll/cursor/selection/fold state across multi-worktree sessions.
+// Sixty-four closed-view entries preserve scroll/cursor/selection/fold state across sessions; open views are pinned and never evicted.
 const CACHE_MAX_ENTRIES = 64
 
-/** Bound module-scoped maps with insertion-order LRU, evicting one oldest entry after each set. Consumers may supply their own limit. */
+type PinnedCacheEntry = {
+  map: object
+  key: unknown
+  evictOverflow: () => void
+}
+
+const pinnedKeyOwnersByMap = new WeakMap<object, Map<unknown, Set<string>>>()
+const pinnedEntriesByOwner = new Map<string, PinnedCacheEntry[]>()
+
+function isKeyPinned(map: object, key: unknown): boolean {
+  const owners = pinnedKeyOwnersByMap.get(map)?.get(key)
+  return owners !== undefined && owners.size > 0
+}
+
+function evictOverflowUnpinned<K, V>(map: Map<K, V>, maxEntries: number): void {
+  const pinnedMap = pinnedKeyOwnersByMap.get(map)
+  let pinnedInMap = 0
+  if (pinnedMap && pinnedMap.size > 0) {
+    for (const candidate of map.keys()) {
+      const owners = pinnedMap.get(candidate)
+      if (owners && owners.size > 0) {
+        pinnedInMap += 1
+      }
+    }
+  }
+  let excess = map.size - pinnedInMap - maxEntries
+  if (excess <= 0) {
+    return
+  }
+  for (const candidate of map.keys()) {
+    if (excess <= 0) {
+      break
+    }
+    if (!isKeyPinned(map, candidate)) {
+      map.delete(candidate)
+      excess -= 1
+    }
+  }
+}
+
+function pinCacheKey<K, V>(map: Map<K, V>, key: K, ownerId: string, maxEntries: number): void {
+  let byKey = pinnedKeyOwnersByMap.get(map)
+  if (!byKey) {
+    byKey = new Map()
+    pinnedKeyOwnersByMap.set(map, byKey)
+  }
+  let owners = byKey.get(key)
+  if (!owners) {
+    owners = new Set()
+    byKey.set(key, owners)
+  }
+  if (!owners.has(ownerId)) {
+    owners.add(ownerId)
+    let entries = pinnedEntriesByOwner.get(ownerId)
+    if (!entries) {
+      entries = []
+      pinnedEntriesByOwner.set(ownerId, entries)
+    }
+    entries.push({ map, key, evictOverflow: () => evictOverflowUnpinned(map, maxEntries) })
+  }
+}
+
+/** Release open-view pins when a tab actually closes so its snapshots return to bounded LRU eviction. */
+export function unpinEditorViewStateOwner(ownerId: string): void {
+  const entries = pinnedEntriesByOwner.get(ownerId)
+  if (!entries) {
+    return
+  }
+  pinnedEntriesByOwner.delete(ownerId)
+  const evictByMap = new Map<object, () => void>()
+  for (const entry of entries) {
+    const byKey = pinnedKeyOwnersByMap.get(entry.map)
+    const owners = byKey?.get(entry.key)
+    if (owners) {
+      owners.delete(ownerId)
+      if (owners.size === 0) {
+        byKey?.delete(entry.key)
+      }
+    }
+    evictByMap.set(entry.map, entry.evictOverflow)
+  }
+  for (const evictOverflow of evictByMap.values()) {
+    evictOverflow()
+  }
+}
+
+/** Bound module-scoped maps with insertion-order LRU while keeping still-open views pinned until close. */
 export function setWithLRU<K, V>(
   map: Map<K, V>,
   key: K,
   value: V,
-  maxEntries: number = CACHE_MAX_ENTRIES
+  maxEntries: number = CACHE_MAX_ENTRIES,
+  ownerId?: string
 ): void {
   map.delete(key)
   map.set(key, value)
+  if (ownerId) {
+    pinCacheKey(map, key, ownerId, maxEntries)
+  }
   if (map.size > maxEntries) {
-    // Use iterator.done: undefined can be a valid generic Map key and must still be evicted.
-    const first = map.keys().next()
-    if (!first.done) {
-      map.delete(first.value)
-    }
+    evictOverflowUnpinned(map, maxEntries)
   }
 }
 
@@ -45,3 +135,7 @@ export const diffViewStateCache = new Map<string, editor.IDiffEditorViewState>()
 
 // Full Monaco view state carries folds and horizontal scroll that scrollTop/selection caches miss.
 export const editorViewStateCache = new Map<string, editor.ICodeEditorViewState>()
+
+// Preserve per-pane image pan/zoom transforms across parking remounts until the tab closes.
+export type ImagePanZoomSnapshot = { content: PanZoomSize; view: PanZoomView }
+export const imagePanZoomCache = new Map<string, ImagePanZoomSnapshot>()

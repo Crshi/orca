@@ -1,4 +1,5 @@
 import { useCallback } from 'react'
+import { markCmdJSessionSkipRestoreFocus } from '@/lib/workspace/search/palette/cmd-j-row-index-jump'
 import { findCmdJTaskWorkspace, openCmdJTask } from '../../cmd-j/task-search-activation'
 import type { CmdJTaskSearchResult } from '../../cmd-j/task-search-results'
 import type { Worktree } from '../../../../../shared/worktree/types'
@@ -35,6 +36,7 @@ export function useWorktreeJumpPaletteTaskSelection({
         return
       }
       skipRestoreFocusRef.current = true
+      markCmdJSessionSkipRestoreFocus()
       setSelectedItemId('')
       openCmdJTask(result, createWorkspace)
       recordFeatureInteraction('cmd-j')

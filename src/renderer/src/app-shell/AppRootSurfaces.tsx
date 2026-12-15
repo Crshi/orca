@@ -36,9 +36,10 @@ import { shouldMountUpdateCardForStatus } from './root-surfaces/update-notificat
 import { useLazyModalMounts } from './root-surfaces/use-lazy-modal-mounts'
 import { AppNotificationCards } from './root-surfaces/AppNotificationCards'
 import { WorktreeJumpPalette } from '../components/worktree-jump/worktree-jump-palette-preload'
-import { WorktreeJumpPaletteLoadingFallback } from '../components/worktree-jump/WorktreeJumpPaletteLoadingFallback'
+import { WorktreeJumpPaletteHost } from '../components/worktree-jump/WorktreeJumpPaletteLoadingFallback'
 import { NewWorkspaceComposerModal } from '../components/new-workspace/composer/new-workspace-composer-modal-preload'
-import { NewWorkspaceComposerLoadingFallback } from '../components/new-workspace/composer/NewWorkspaceComposerLoadingFallback'
+import { NewWorkspaceComposerHost } from '../components/new-workspace/composer/NewWorkspaceComposerLoadingFallback'
+import { usePreloadAfterInputQuiet } from './startup/use-preload-after-input-quiet'
 import { AiVaultSessionHistoryDialog } from '../components/right-sidebar/ai-vault/session-list/agent-session-history-dialog-preload'
 import { usePrefetchAvatarCapability } from '../components/bots/avatar-generation-capability-store'
 import { useLocalAgentCliUpdateCheck } from '../components/agent-cli-update/use-local-agent-cli-update-check'
@@ -78,6 +79,11 @@ const WorkspaceCleanupSetupDialog = lazyWithRetry(
   { reloadKey: 'workspace-cleanup-setup-dialog' }
 )
 
+function preloadWorkspaceShortcuts(): void {
+  WorktreeJumpPalette.preload()
+  NewWorkspaceComposerModal.preload()
+}
+
 /** Keep root overlays in stable sibling order; fetch gated chunks only when their surfaces can appear. Memoized so active-workspace App renders skip every root overlay. */
 export const AppRootSurfaces = memo(function AppRootSurfaces({
   floatingWorkspace,
@@ -89,6 +95,7 @@ export const AppRootSurfaces = memo(function AppRootSurfaces({
   const t = useTranslate()
   const languageReady = useLanguageReadiness((state) => state.ready)
   const { mountedLazyModalIds, shouldMountAddRepoDialog } = useLazyModalMounts()
+  usePreloadAfterInputQuiet(preloadWorkspaceShortcuts)
   usePrefetchAvatarCapability()
   useLocalAgentCliUpdateCheck()
   const activeView = useAppStoreKey('activeView')
@@ -145,13 +152,7 @@ export const AppRootSurfaces = memo(function AppRootSurfaces({
           </OverlayBoundary>
         </Suspense>
       ) : null}
-      {activeModal === 'new-workspace-composer' ? (
-        <Suspense fallback={<NewWorkspaceComposerLoadingFallback />}>
-          <ModalBoundary boundaryId="modal.new-workspace-composer" resetKey>
-            <NewWorkspaceComposerModal />
-          </ModalBoundary>
-        </Suspense>
-      ) : null}
+      {activeModal === 'new-workspace-composer' ? <NewWorkspaceComposerHost /> : null}
       <Suspense fallback={null}>
         {shouldMountAddRepoDialog ? (
           <ModalBoundary boundaryId="modal.add-repo" resetKey={activeModal === 'add-repo'}>
@@ -237,20 +238,7 @@ export const AppRootSurfaces = memo(function AppRootSurfaces({
           </ModalBoundary>
         ) : null}
       </Suspense>
-      {mountedLazyModalIds.has('worktree-palette') ? (
-        <Suspense
-          fallback={
-            activeModal === 'worktree-palette' ? <WorktreeJumpPaletteLoadingFallback /> : null
-          }
-        >
-          <ModalBoundary
-            boundaryId="modal.worktree-palette"
-            resetKey={activeModal === 'worktree-palette'}
-          >
-            <WorktreeJumpPalette />
-          </ModalBoundary>
-        </Suspense>
-      ) : null}
+      {mountedLazyModalIds.has('worktree-palette') ? <WorktreeJumpPaletteHost /> : null}
       {persistedUIReady && !isSecondaryAppWindow() && (
         <Suspense fallback={null}>
           <SetupGuideTelemetryObserver />

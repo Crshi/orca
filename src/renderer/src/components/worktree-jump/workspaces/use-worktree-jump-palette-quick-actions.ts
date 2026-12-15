@@ -7,10 +7,19 @@ import {
 import { useCallback, useEffect, useMemo, useState } from 'react'
 import { useAppStore } from '@/store/index'
 import { runWorktreeDelete } from '@/components/sidebar/workspace-actions/deletion/delete-worktree-flow'
-import { buildCmdJQuickActionContext } from '@/components/cmd-j/quick-action-context'
-import { rankCmdJMiddleResults } from '@/components/cmd-j/palette-results'
+import {
+  buildCmdJQuickActionContext,
+  getBrowserWorkspaceActionAvailability
+} from '@/components/cmd-j/quick-action-context'
+import {
+  isCmdJPaletteQueryTooLarge,
+  rankCmdJMiddleResults
+} from '@/components/cmd-j/palette-results'
 import { buildCmdJBrowserNavigationAction } from '@/components/cmd-j/browser-navigation-action'
-import { useListedDomainParserReady } from '@/components/tab-bar/create-entry/tab-create-entry-url-classification'
+import {
+  getHostClassificationReadiness,
+  useListedDomainParserReady
+} from '@/components/tab-bar/create-entry/tab-create-entry-url-classification'
 import { openWorkspaceBrowserTab } from '@/lib/browser/workspace/workspace-browser-tab-open'
 import { openHtmlFilePreview } from '@/lib/browser/documents/open-html-file-preview'
 import type { LocalFileUrl } from '../../../../../shared/file-links/html-file-url'
@@ -48,7 +57,7 @@ function getComposerPrefetchRepoId(
 }
 
 type WorktreeJumpPaletteQuickActionsInput = WorktreeJumpPaletteStoreState &
-  Pick<WorktreeJumpPaletteLocalState, 'activeGroupSnapshotRef' | 'deferredQuery'> &
+  Pick<WorktreeJumpPaletteLocalState, 'activeGroupSnapshotRef' | 'deferredQuery' | 'scope'> &
   WorktreeJumpPaletteProjectTargets &
   Pick<WorktreeJumpPaletteWorktrees, 'isLoading'> &
   Pick<WorktreeJumpPaletteOpenTabs, never>
@@ -76,6 +85,7 @@ export function useWorktreeJumpPaletteQuickActions({
   settings,
   runtimeStatusByEnvironmentId,
   deferredQuery,
+  scope,
   settingsResults
 }: WorktreeJumpPaletteQuickActionsInput) {
   const graphScope = useGitGraphScope(activeWorktreeId ?? '')
@@ -250,6 +260,20 @@ export function useWorktreeJumpPaletteQuickActions({
     ]
   )
   const listedDomainParserReady = useListedDomainParserReady()
+  const listedDomainReadiness = useMemo(() => {
+    const trimmed = deferredQuery.trim()
+    if (
+      scope === 'bots' ||
+      !trimmed ||
+      isCmdJPaletteQueryTooLarge(trimmed) ||
+      !getBrowserWorkspaceActionAvailability(availableActions.context).available
+    ) {
+      return 'ready' as const
+    }
+    return recomputeOn([listedDomainParserReady], () =>
+      getHostClassificationReadiness(trimmed, { requireListedDomain: true })
+    )
+  }, [availableActions.context, deferredQuery, listedDomainParserReady, scope])
   const middleItems = useMemo<(SettingsPaletteItem | QuickActionPaletteItem)[]>(
     () =>
       recomputeOn([listedDomainParserReady], () => {
@@ -270,7 +294,12 @@ export function useWorktreeJumpPaletteQuickActions({
       }),
     [availableActions, deferredQuery, listedDomainParserReady, settingsResults]
   )
-  return { prefetchCreateWorkspaceBaseForComposer, buildQuickActionContext, middleItems }
+  return {
+    prefetchCreateWorkspaceBaseForComposer,
+    buildQuickActionContext,
+    middleItems,
+    listedDomainReadiness
+  }
 }
 
 export type WorktreeJumpPaletteQuickActions = ReturnType<typeof useWorktreeJumpPaletteQuickActions>

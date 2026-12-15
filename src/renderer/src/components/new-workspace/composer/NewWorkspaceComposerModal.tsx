@@ -1,4 +1,3 @@
-import { dismissVisibleSparsePresetEditor } from '@/components/sparse/sparse-preset-draft'
 import { hasComposerModalUnsavedDraft, type ComposerModalData } from './composer-modal-data'
 import { toast } from 'sonner'
 import {
@@ -23,13 +22,7 @@ import {
   DirectWorkItemSetupDialog,
   HostedAddRepoDialog
 } from './composer-lazy-dialogs'
-import {
-  Dialog,
-  DialogContent,
-  DialogDescription,
-  DialogHeader,
-  DialogTitle
-} from '@/components/ui/dialog'
+import { DialogDescription, DialogHeader, DialogTitle } from '@/components/ui/dialog'
 import NewWorkspaceComposerCard from '@/components/new-workspace/composer/NewWorkspaceComposerCard'
 import { restoreAgentSettingsInvoker } from '@/components/agent/restore-agent-settings-invoker'
 import { useLatchedOpen } from '@/app-shell/root-surfaces/use-latched-open'
@@ -52,15 +45,21 @@ import { isScreenSubmitShortcut } from '@/lib/keyboard/screen-submit-shortcut'
 import type { TuiAgent } from '../../../../../shared/agent-launch/catalog/tui-agent'
 import { translate } from '@/i18n/i18n'
 import { useTranslate } from '@/i18n/use-translate'
-import { getWorkspaceComposerInitialFocusTarget } from '@/lib/workspace/creation/workspace-composer-initial-focus'
 import '@/components/sidebar/workspace-creation/folder/folder-workspace-source-repos'
 import { getFolderWorkspacePrimaryActionLabel } from '@/components/sidebar/workspace-creation/folder/folder-workspace-source-selection'
 import { useAgentMenuObservation } from '@/components/agent/launch-menu/use-new-tab-agent-menu-rows'
 import { useComposerAgentPreferences } from './use-composer-agent-preferences'
 import { addAppKeyListener, removeAppKeyListener } from '@/lib/keyboard/app-keyboard-router'
 import { appStoreActions } from '@/store/actions'
+import type { NewWorkspaceComposerHostedDialog } from './NewWorkspaceComposerLoadingFallback'
+import { useHostedComposerDialogHandoff } from './use-hosted-composer-dialog-handoff'
+import { StandaloneComposerModalDialog } from './StandaloneComposerModalDialog'
 
-export default function NewWorkspaceComposerModal(): React.JSX.Element | null {
+export default function NewWorkspaceComposerModal({
+  hostedDialog
+}: {
+  hostedDialog?: NewWorkspaceComposerHostedDialog
+} = {}): React.JSX.Element | null {
   const visible = useAppStoreKey('activeModal', (s) => s === 'new-workspace-composer')
   const modalData: ComposerModalData | undefined = useAppStoreKey('modalData')
 
@@ -75,59 +74,40 @@ export default function NewWorkspaceComposerModal(): React.JSX.Element | null {
     )
   }
 
-  return <ComposerModalBody modalData={modalData ?? {}} onClose={appStoreActions.closeModal} />
-}
-
-function ComposerModalBody({
-  modalData,
-  onClose
-}: {
-  modalData: ComposerModalData
-  onClose: () => void
-}): React.JSX.Element {
-  const dialogRef = useRef<HTMLDivElement>(null)
-  const submitCancelledRef = useRef(false)
-  const handleDismiss = useCallback(() => {
-    submitCancelledRef.current = true
-    onClose()
-  }, [onClose])
-  const isSubmissionCancelled = useCallback(() => submitCancelledRef.current, [])
+  if (hostedDialog) {
+    return (
+      <QuickTabBody
+        modalData={modalData ?? {}}
+        onClose={appStoreActions.closeModal}
+        isSubmissionCancelled={hostedDialog.isSubmissionCancelled}
+        hostedDialog={hostedDialog}
+      />
+    )
+  }
 
   return (
-    <Dialog open onOpenChange={(open) => !open && handleDismiss()}>
-      <DialogContent
-        ref={dialogRef}
-        className="flex max-h-[min(85vh,720px)] flex-col overflow-hidden sm:max-w-lg"
-        onEscapeKeyDown={(event) => {
-          if (dismissVisibleSparsePresetEditor(dialogRef.current)) {
-            event.preventDefault()
-          }
-        }}
-        onOpenAutoFocus={(event) => {
-          // Override Radix’s first-tabbable close button with the name/source field for immediate typing.
-          event.preventDefault()
-          const content = event.currentTarget as HTMLElement
-          getWorkspaceComposerInitialFocusTarget(content)?.focus({ preventScroll: true })
-        }}
-      >
+    <StandaloneComposerModalDialog onClose={appStoreActions.closeModal}>
+      {(isSubmissionCancelled) => (
         <QuickTabBody
-          modalData={modalData}
-          onClose={onClose}
+          modalData={modalData ?? {}}
+          onClose={appStoreActions.closeModal}
           isSubmissionCancelled={isSubmissionCancelled}
         />
-      </DialogContent>
-    </Dialog>
+      )}
+    </StandaloneComposerModalDialog>
   )
 }
 
 function QuickTabBody({
   modalData,
   onClose,
-  isSubmissionCancelled
+  isSubmissionCancelled,
+  hostedDialog
 }: {
   modalData: ComposerModalData
   onClose: () => void
   isSubmissionCancelled: () => boolean
+  hostedDialog?: NewWorkspaceComposerHostedDialog
 }): React.JSX.Element {
   const t = useTranslate()
   const settings = useAppStoreKey('settings')
@@ -141,7 +121,9 @@ function QuickTabBody({
     selectAddedProjectRepo,
     selectAddedProjectGroup
   } = useComposerState({
-    initialName: modalData.prefilledName ?? '',
+    initialName: hostedDialog?.initialColdDraft
+      ? hostedDialog.initialColdDraft.name
+      : (modalData.prefilledName ?? ''),
     // Quick create ignores legacy prompt-prefill payloads.
     initialPrompt: '',
     initialNote: modalData.recovery?.note,
@@ -160,6 +142,14 @@ function QuickTabBody({
     isSubmissionCancelled,
     ...(modalData.telemetrySource ? { telemetrySource: modalData.telemetrySource } : {}),
     enableIssueAutomation: modalData.enableIssueAutomation === true
+  })
+  useHostedComposerDialogHandoff({
+    composerRef,
+    nameInputRef,
+    hostedDialogRef: hostedDialog?.dialogRef,
+    escapeInterceptorRef: hostedDialog?.escapeInterceptorRef,
+    initialColdDraft: hostedDialog?.initialColdDraft ?? null,
+    hadLoadingFallback: hostedDialog?.hadLoadingFallback ?? false
   })
   // Layer agent settings over the composer so edits retain the typed workspace/repo selection.
   const [agentSettingsOpen, setAgentSettingsOpen] = useState(false)
@@ -376,7 +366,6 @@ function QuickTabBody({
         onQuickAgentChange={handleQuickAgentChange}
         {...cardProps}
         projectLocked={modalData.lockProject === true}
-        // Chips list offered agents, keeping a pick whose chat is still being learned.
         detectedAgentIds={chipAgentIds}
         createDisabled={createDisabled}
         agentSurfaceRows={

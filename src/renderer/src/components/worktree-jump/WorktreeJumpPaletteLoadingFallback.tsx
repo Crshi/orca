@@ -1,255 +1,345 @@
-import React, { useCallback, useEffect, useRef, useState } from 'react'
-import * as DialogPrimitive from 'radix-ui/dialog'
-import { Search } from 'lucide-react'
-import { nonLatinCmdkVimLetter } from '@/components/ui/command-vim-keys'
-import { DialogOverlay } from '@/components/ui/dialog'
-import { usePortalContainer } from '@/components/ui/portal-container-context'
+import React, { Suspense, useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { X } from 'lucide-react'
+import { CommandDialog, CommandInput } from '@/components/ui/command'
+import { TooltipProvider } from '@/components/ui/tooltip'
 import { useTranslate } from '@/i18n/use-translate'
-import { handleImeOverlayEscape } from '@/lib/text-input/ime/ime-overlay-escape'
+import { useBotsEnabled } from '@/lib/bot-catalog'
+import { isCommandInputCaretKey } from '@/lib/keyboard/command-input-caret-keys'
 import { isImeCompositionKeyDown } from '@/lib/text-input/ime/ime-composition-keyboard-event'
-import { useImeTextFieldProps } from '@/lib/text-input/ime/ime-text-field'
 import {
-  beginCmdJLoadingSession,
-  capturePendingCmdJPreviousFocus,
-  clearPendingCmdJLoadingState,
-  enqueuePendingCmdJEarlyGesture,
-  peekPendingCmdJPreviousFocus,
-  setPendingCmdJLoadingInput
+  clearPendingCmdJCommands,
+  enqueueCmdJCommand,
+  hasPendingCmdJCommands,
+  peekPendingCmdJCommands,
+  setCmdJSessionHasQueryOrScope
 } from '@/lib/workspace/search/palette/cmd-j-row-index-jump'
 import { appStoreActions } from '@/store/actions'
-import { useAppStore } from '@/store/index'
-import { useAppStoreFields } from '@/store/use-app-store-keys'
-import { WorktreeJumpPaletteLoadingSkeleton } from './rows/worktree-jump-palette-loading-skeleton'
+import { useAppStoreFields, useAppStoreKey } from '@/store/use-app-store-keys'
+import { ModalBoundary } from '@/app-shell/root-surfaces/app-root-surface-boundaries'
+import { WorktreeJumpPalette } from './worktree-jump-palette-preload'
+import type {
+  WorktreeJumpPaletteBodyDelegate,
+  WorktreeJumpPaletteHostBridge
+} from './worktree-jump-palette-host-bridge'
+import {
+  resolvePaletteNavAction,
+  useColdPaletteBotScopeListeners,
+  WorktreeJumpPaletteBodyFallback
+} from './worktree-jump-palette-host-keys'
 
-const BOT_SCOPE_TRIGGERS = new Set(['@', '＠'])
-const EARLY_RESULT_KEYS = new Set([
-  'Enter',
-  'ArrowDown',
-  'ArrowUp',
-  'Home',
-  'End',
-  'PageDown',
-  'PageUp'
-])
-const VIM_NAV_KEYS = new Set(['n', 'j', 'p', 'k'])
+const PALETTE_CLOSE_LINGER_MS = 300
 
-function isEarlyPaletteGesture(event: React.KeyboardEvent<HTMLInputElement>): boolean {
-  if (EARLY_RESULT_KEYS.has(event.key)) {
-    return true
+/**
+ * Persistent animated Cmd+J/K shell and native CommandInput mounted above Suspense.
+ * Never unmounts the input across chunk load (preserving native IME composition, caret, and undo),
+ * retains exit animation even when closed while loading, and feeds one ordered command queue.
+ */
+export function WorktreeJumpPaletteHost(): React.JSX.Element | null {
+  const visible = useAppStoreKey('activeModal', (activeModal) => activeModal === 'worktree-palette')
+  const [lingering, setLingering] = useState(visible)
+  useEffect(() => {
+    if (visible) {
+      setLingering(true)
+      return
+    }
+    const timer = window.setTimeout(() => setLingering(false), PALETTE_CLOSE_LINGER_MS)
+    return () => window.clearTimeout(timer)
+  }, [visible])
+
+  if (!visible && !lingering) {
+    return null
   }
-  return (
-    event.ctrlKey &&
-    !event.metaKey &&
-    !event.altKey &&
-    (VIM_NAV_KEYS.has(event.key.toLowerCase()) || nonLatinCmdkVimLetter(event) !== null)
-  )
+  return <WorktreeJumpPaletteHostOpen visible={visible} lingering={lingering} />
 }
 
-/** Focus-owning palette shell matching CommandDialog geometry, input, skeleton, and footer so cold Cmd+J never jumps or drops early keystrokes. */
-export function WorktreeJumpPaletteLoadingFallback(): React.JSX.Element {
+function WorktreeJumpPaletteHostOpen({
+  visible,
+  lingering
+}: {
+  visible: boolean
+  lingering: boolean
+}): React.JSX.Element {
   const t = useTranslate()
   const closeModal = appStoreActions.closeModal
-  const portalContainer = usePortalContainer()
-  const inputRef = useRef<HTMLInputElement>(null)
+  const botsEnabled = useBotsEnabled()
   const seededQuery = useAppStoreFields(['activeModal', 'modalData'], (state) => {
     const seed = state.activeModal === 'worktree-palette' ? state.modalData.query : undefined
     return typeof seed === 'string' ? seed : ''
   })
+
   const [query, setQuery] = useState(seededQuery)
-  const enteredBotScopeRef = useRef(false)
-  // Capture the focus target before Radix opens and moves focus into the fallback input.
-  const [preOpenFocus] = useState<HTMLElement | null>(() =>
-    typeof document !== 'undefined' &&
-    document.activeElement instanceof HTMLElement &&
-    document.activeElement !== document.body
-      ? document.activeElement
-      : null
-  )
+  const [scope, setScope] = useState<'all' | 'bots'>('all')
+  const [commandSelectedItemId, setCommandSelectedItemId] = useState('')
+  const [dialogElement, setDialogElement] = useState<HTMLElement | null>(null)
+  const [trailingSlotEl, setTrailingSlotEl] = useState<HTMLDivElement | null>(null)
+  const [skeletonAlreadyPainted, setSkeletonAlreadyPainted] = useState(false)
+  const inputRef = useRef<HTMLInputElement>(null)
+  const bodyDelegateRef = useRef<WorktreeJumpPaletteBodyDelegate | null>(null)
 
-  const publishColdInput = useCallback(
-    (nextQuery: string, input: HTMLInputElement | null): void => {
-      const end = nextQuery.length
-      setPendingCmdJLoadingInput({
-        query: nextQuery,
-        selectionStart: input?.selectionStart ?? end,
-        selectionEnd: input?.selectionEnd ?? end,
-        enteredBotScope: enteredBotScopeRef.current
-      })
-    },
-    []
-  )
+  const setBodyDelegate = useCallback((delegate: WorktreeJumpPaletteBodyDelegate | null) => {
+    bodyDelegateRef.current = delegate
+  }, [])
+
+  // Reset input and scope on reopen during the close linger so a fresh open starts clean.
+  const [previousVisible, setPreviousVisible] = useState(visible)
+  if (previousVisible !== visible) {
+    setPreviousVisible(visible)
+    if (visible) {
+      setQuery(seededQuery)
+      setScope('all')
+      setCommandSelectedItemId('')
+      setSkeletonAlreadyPainted(false)
+    }
+  }
+
+  // Count the host's first skeleton paint toward results readiness so the lazy body doesn't delay a second time.
+  useEffect(() => {
+    if (!visible || skeletonAlreadyPainted) {
+      return
+    }
+    let paintTimer = 0
+    const frame = window.requestAnimationFrame(() => {
+      paintTimer = window.setTimeout(() => {
+        if (!bodyDelegateRef.current) {
+          setSkeletonAlreadyPainted(true)
+        }
+      }, 0)
+    })
+    return () => {
+      window.cancelAnimationFrame(frame)
+      window.clearTimeout(paintTimer)
+    }
+  }, [skeletonAlreadyPainted, visible])
 
   useEffect(() => {
-    capturePendingCmdJPreviousFocus(preOpenFocus)
-    const endLoadingSession = beginCmdJLoadingSession(seededQuery.length > 0)
-    return () => {
-      endLoadingSession()
-      if (useAppStore.getState().activeModal !== 'worktree-palette') {
-        clearPendingCmdJLoadingState()
-      }
-    }
-  }, [preOpenFocus, seededQuery.length])
+    setCmdJSessionHasQueryOrScope(query.length > 0 || scope === 'bots')
+  }, [query.length, scope])
 
-  // Attach on document in capture phase (matching useWorktreeJumpPaletteBotScope) because Radix mounts its portal input after initial effect.
-  useEffect(() => {
-    const fieldOf = (event: Event): HTMLInputElement | null => {
-      const input = inputRef.current
-      return input && event.target === input ? input : null
-    }
-    let composingFromEmpty = false
-    const onBeforeInput = (event: InputEvent): void => {
-      const input = fieldOf(event)
-      if (
-        input &&
-        !event.isComposing &&
-        !enteredBotScopeRef.current &&
-        input.value === '' &&
-        event.inputType === 'insertText' &&
-        BOT_SCOPE_TRIGGERS.has(event.data ?? '')
-      ) {
-        enteredBotScopeRef.current = true
-      }
-    }
-    const onCompositionStart = (event: CompositionEvent): void => {
-      const input = fieldOf(event)
-      composingFromEmpty = input !== null && input.value === '' && !enteredBotScopeRef.current
-    }
-    const onCompositionEnd = (event: CompositionEvent): void => {
-      const input = fieldOf(event)
-      if (input && composingFromEmpty && BOT_SCOPE_TRIGGERS.has(event.data)) {
-        enteredBotScopeRef.current = true
-        // Final input event often precedes compositionend; republish committed value, caret, and bot scope together.
-        publishColdInput(input.value, input)
-      } else if (input && input.value.length > 0) {
-        publishColdInput(input.value, input)
-      }
-      composingFromEmpty = false
-    }
-    document.addEventListener('beforeinput', onBeforeInput, true)
-    document.addEventListener('compositionstart', onCompositionStart, true)
-    document.addEventListener('compositionend', onCompositionEnd, true)
-    return () => {
-      document.removeEventListener('beforeinput', onBeforeInput, true)
-      document.removeEventListener('compositionstart', onCompositionStart, true)
-      document.removeEventListener('compositionend', onCompositionEnd, true)
-    }
-  }, [publishColdInput])
-
-  const placeholder = t('auto.components.WorktreeJumpPalette.4ee378034d', 'Jump to...')
-
-  const imeProps = useImeTextFieldProps<HTMLInputElement>({
-    onKeyDown: (event) => {
-      if (!isImeCompositionKeyDown(event) && isEarlyPaletteGesture(event)) {
-        enqueuePendingCmdJEarlyGesture({
-          key: event.key,
-          code: event.code,
-          ctrlKey: event.ctrlKey,
-          metaKey: event.metaKey,
-          shiftKey: event.shiftKey,
-          altKey: event.altKey
-        })
-      }
-    }
+  useColdPaletteBotScopeListeners({
+    visible,
+    botsEnabled,
+    scope,
+    setScope,
+    setQuery,
+    inputRef,
+    bodyDelegateRef
   })
 
-  return (
-    <DialogPrimitive.Root
-      open
-      onOpenChange={(open) => {
-        if (!open) {
-          const restoreTarget = peekPendingCmdJPreviousFocus()
-          clearPendingCmdJLoadingState()
-          closeModal()
-          if (restoreTarget?.isConnected) {
-            requestAnimationFrame(() => restoreTarget.focus({ preventScroll: true }))
-          }
+  const attachTrailingSlot = useCallback((node: HTMLDivElement | null) => {
+    setTrailingSlotEl(node)
+    setDialogElement(node?.closest<HTMLElement>('[role="dialog"]') ?? null)
+  }, [])
+
+  const handleOpenChange = useCallback(
+    (open: boolean) => {
+      if (!open) {
+        closeModal()
+      }
+    },
+    [closeModal]
+  )
+
+  const handleCloseAutoFocus = useCallback((event: Event) => {
+    event.preventDefault()
+  }, [])
+
+  const handleCommandKeyDownCapture = useCallback((event: React.KeyboardEvent) => {
+    if (isImeCompositionKeyDown(event)) {
+      return
+    }
+    if (event.target instanceof HTMLInputElement && isCommandInputCaretKey(event)) {
+      return
+    }
+
+    const delegate = bodyDelegateRef.current
+    const isModEnter =
+      event.key === 'Enter' && (navigator.userAgent.includes('Mac') ? event.metaKey : event.ctrlKey)
+    const isPlainEnter =
+      event.key === 'Enter' && !event.metaKey && !event.ctrlKey && !event.altKey && !event.shiftKey
+    const isPlainTab =
+      event.key === 'Tab' && !event.shiftKey && !event.ctrlKey && !event.metaKey && !event.altKey
+    const navAction = resolvePaletteNavAction(event)
+
+    // Route through the single ordered command queue while loading, before results settle, while a backlog
+    // exists, or when automatic Enter must wait for listed-domain classification.
+    const mustQueue =
+      !delegate || !delegate.resultsReady || !delegate.isQuerySettled || hasPendingCmdJCommands()
+
+    if (mustQueue) {
+      if (delegate && !delegate.resultsReady && (navAction || isPlainEnter || isModEnter)) {
+        delegate.revealResultsNow()
+      }
+      if (navAction) {
+        event.preventDefault()
+        event.stopPropagation()
+        if (peekPendingCmdJCommands()[0]?.kind === 'activate') {
+          clearPendingCmdJCommands()
         }
-      }}
-    >
-      <DialogPrimitive.Portal container={portalContainer ?? undefined}>
-        <DialogOverlay />
-        <DialogPrimitive.Content
-          data-slot="command-dialog-content"
-          // Match CommandDialog's palette geometry and shadow so swapping in the resolved chunk does not jump.
-          className="@container/palette fixed top-[min(10%,4rem)] left-[50%] z-50 w-[900px] max-w-[96vw] max-h-[min(90vh,calc(100vh-1.5rem))] translate-x-[-50%] overflow-hidden rounded-xl border border-floating-border/70 bg-dialog-surface text-foreground shadow-[0_26px_84px_rgba(0,0,0,0.32)] outline-none dark:shadow-[0_24px_72px_rgba(0,0,0,0.55),inset_0_1px_0_rgba(255,255,255,0.06)] data-[state=open]:animate-in data-[state=open]:fade-in-0 data-[state=open]:duration-100"
-          onEscapeKeyDown={(event) => handleImeOverlayEscape(event)}
-          onOpenAutoFocus={(event) => {
-            event.preventDefault()
-            const input = inputRef.current
-            if (input) {
-              input.focus({ preventScroll: true })
-              const end = input.value.length
-              input.setSelectionRange(end, end)
+        enqueueCmdJCommand({ kind: 'nav', action: navAction })
+        return
+      }
+      if (isPlainEnter || isModEnter) {
+        event.preventDefault()
+        event.stopPropagation()
+        enqueueCmdJCommand({ kind: 'activate', modKey: isModEnter })
+        return
+      }
+      if (isPlainTab) {
+        event.preventDefault()
+        event.stopPropagation()
+        enqueueCmdJCommand({ kind: 'tab-filter' })
+        return
+      }
+    } else if ((isPlainEnter || isModEnter) && delegate.shouldGateAutoEnterOnDomain()) {
+      event.preventDefault()
+      event.stopPropagation()
+      enqueueCmdJCommand({ kind: 'activate', modKey: isModEnter })
+      return
+    }
+
+    delegate?.onCommandKeyDownCapture(event)
+  }, [])
+
+  const scoped = scope === 'bots'
+  const scopeHintId = 'worktree-jump-palette-bot-scope-hint'
+  const placeholder = scoped
+    ? t('bots.palette.scopedPlaceholder', 'Search bots...')
+    : t('auto.components.WorktreeJumpPalette.4ee378034d', 'Jump to...')
+
+  const hostBridge = useMemo<WorktreeJumpPaletteHostBridge>(
+    () => ({
+      visible,
+      lingering,
+      skeletonAlreadyPainted,
+      query,
+      setQuery,
+      scope,
+      setScope,
+      inputRef,
+      dialogElement,
+      setDialogElement,
+      trailingSlotEl,
+      setCommandSelectedItemId,
+      setBodyDelegate
+    }),
+    [
+      dialogElement,
+      lingering,
+      query,
+      scope,
+      setBodyDelegate,
+      skeletonAlreadyPainted,
+      trailingSlotEl,
+      visible
+    ]
+  )
+
+  return (
+    <TooltipProvider>
+      <CommandDialog
+        open={visible}
+        onOpenChange={handleOpenChange}
+        shouldFilter={false}
+        onCloseAutoFocus={handleCloseAutoFocus}
+        title={t('auto.components.WorktreeJumpPalette.4ee378034d', 'Jump to...')}
+        description={
+          botsEnabled
+            ? t(
+                'bots.palette.description',
+                'Search bots, chats, terminals, workspaces, tasks, settings, and actions'
+              )
+            : t(
+                'auto.components.WorktreeJumpPalette.2770f02910',
+                'Search chats, terminals, workspaces, tasks, settings, and actions'
+              )
+        }
+        surface="palette"
+        contentClassName="@container/palette top-[min(10%,4rem)] w-[900px] max-w-[96vw] max-h-[min(90vh,calc(100vh-1.5rem))] overflow-hidden"
+        commandProps={{
+          loop: true,
+          value: commandSelectedItemId,
+          onValueChange: (nextItemId) => {
+            setCommandSelectedItemId(nextItemId)
+            bodyDelegateRef.current?.onCommandSelectionChange(nextItemId)
+          },
+          className:
+            'jump-palette-command bg-transparent [&_[cmdk-item]]:px-3 [&_[cmdk-item]]:py-2.5',
+          onKeyDown: (event) => bodyDelegateRef.current?.onCommandKeyDown(event),
+          onKeyDownCapture: handleCommandKeyDownCapture
+        }}
+      >
+        <CommandInput
+          ref={inputRef}
+          variant="palette"
+          placeholder={placeholder}
+          truncatePlaceholder
+          aria-label={scoped ? t('bots.palette.scopedLabel', 'Search bots') : placeholder}
+          aria-describedby={botsEnabled && !scoped ? scopeHintId : undefined}
+          value={query}
+          onValueChange={(nextValue) => {
+            clearPendingCmdJCommands()
+            if (bodyDelegateRef.current) {
+              bodyDelegateRef.current.onInputValueChange(nextValue)
+            } else {
+              setQuery(nextValue)
             }
           }}
-          onCloseAutoFocus={(event) => {
-            // Avoid bouncing focus back to the terminal when unmounting for the resolved palette.
-            if (useAppStore.getState().activeModal === 'worktree-palette') {
+          onClick={(event) => bodyDelegateRef.current?.onInputSyncCursor(event.currentTarget)}
+          onSelect={(event) => bodyDelegateRef.current?.onInputSyncCursor(event.currentTarget)}
+          onKeyDown={(event) => {
+            if (bodyDelegateRef.current?.onInputKeyDown(event)) {
+              return
+            }
+            if (
+              event.key === 'Tab' &&
+              !event.shiftKey &&
+              !event.ctrlKey &&
+              !event.metaKey &&
+              !event.altKey &&
+              !isImeCompositionKeyDown(event) &&
+              bodyDelegateRef.current?.openFilterMenu()
+            ) {
               event.preventDefault()
             }
           }}
-        >
-          <DialogPrimitive.Title className="sr-only">{placeholder}</DialogPrimitive.Title>
-          <DialogPrimitive.Description className="sr-only">
-            {placeholder}
-          </DialogPrimitive.Description>
-          <div className="mx-3 mt-3 flex items-center rounded-lg border border-border/55 bg-muted/28 px-3 py-1 shadow-[inset_0_1px_0_rgba(255,255,255,0.04)]">
-            <Search className="mr-3 size-4 shrink-0 text-muted-foreground/60" />
-            <input
-              ref={inputRef}
-              value={query}
-              {...imeProps}
-              onChange={(event) => {
-                const next = event.target.value
-                if (next === '' || (!next.startsWith('@') && !next.startsWith('＠'))) {
-                  enteredBotScopeRef.current = false
-                }
-                setQuery(next)
-                publishColdInput(next, event.currentTarget)
-              }}
-              onSelect={(event) => {
-                if (event.currentTarget.value.length > 0 || enteredBotScopeRef.current) {
-                  publishColdInput(event.currentTarget.value, event.currentTarget)
-                }
-              }}
-              placeholder={placeholder}
-              aria-label={placeholder}
-              className="flex h-12 min-w-0 flex-1 rounded-md bg-transparent py-3 text-sm text-ellipsis outline-none placeholder:text-muted-foreground"
-            />
-          </div>
-          <div
-            aria-busy="true"
-            className="h-[min(406px,600px,calc(100vh-14rem))] overflow-hidden px-2.5 pb-2.5 pt-2"
-          >
-            <WorktreeJumpPaletteLoadingSkeleton />
-          </div>
-          <div
-            data-slot="palette-footer"
-            className="flex items-center justify-end border-t border-border/60 py-2.5 pl-[25px] pr-[25px] text-[10px] text-muted-foreground/82"
-          >
-            <div className="flex flex-wrap items-center justify-end gap-x-1.5 gap-y-1">
-              <span className="inline-flex items-center gap-[3px] whitespace-nowrap">
-                <kbd className="rounded border border-border/60 bg-muted/50 px-1 py-0.5 font-mono text-[10px] leading-none">
-                  {t('auto.components.WorktreeJumpPalette.f65d992a11', 'Enter')}
-                </kbd>
-                <span>{t('auto.components.WorktreeJumpPalette.45def60329', 'Open')}</span>
-              </span>
-              <span className="inline-flex items-center gap-[3px] whitespace-nowrap">
-                <kbd className="rounded border border-border/60 bg-muted/50 px-1 py-0.5 font-mono text-[10px] leading-none">
-                  {t('auto.components.WorktreeJumpPalette.66b5a67bee', 'Esc')}
-                </kbd>
-                <span>{t('auto.components.WorktreeJumpPalette.75499e01d9', 'Close')}</span>
-              </span>
-              <span className="inline-flex items-center gap-[3px] whitespace-nowrap">
-                <kbd className="rounded border border-border/60 bg-muted/50 px-1 py-0.5 font-mono text-[10px] leading-none">
-                  ↑↓
-                </kbd>
-                <span>{t('auto.components.WorktreeJumpPalette.ac037cfac2', 'Move')}</span>
-              </span>
-            </div>
-          </div>
-        </DialogPrimitive.Content>
-      </DialogPrimitive.Portal>
-    </DialogPrimitive.Root>
+          wrapperClassName="ml-3 mr-[calc(12px+var(--palette-scrollbar-gutter,0px))] mt-3"
+          className="h-12 min-w-0 flex-1"
+          leading={
+            scoped ? (
+              <button
+                type="button"
+                tabIndex={-1}
+                aria-label={t('bots.palette.chipLabel', 'Bots, show everything')}
+                className="mr-2 inline-flex shrink-0 items-center gap-1 rounded-md bg-accent px-1.5 py-0.5 text-[12px] font-medium text-foreground hover:bg-accent/80"
+                onMouseDown={(event) => event.preventDefault()}
+                onClick={() => {
+                  if (bodyDelegateRef.current) {
+                    bodyDelegateRef.current.leaveBotScope('')
+                  } else {
+                    setScope('all')
+                    setQuery('')
+                    clearPendingCmdJCommands()
+                  }
+                }}
+              >
+                {t('bots.palette.chip', 'Bots')}
+                <X className="size-3 text-muted-foreground" aria-hidden="true" />
+              </button>
+            ) : null
+          }
+          trailing={<div ref={attachTrailingSlot} className="shrink-0" />}
+        />
+        {botsEnabled && !scoped ? (
+          <span id={scopeHintId} className="sr-only">
+            {t('bots.palette.scopeHint', 'Type @ to show only bots')}
+          </span>
+        ) : null}
+        <Suspense fallback={<WorktreeJumpPaletteBodyFallback />}>
+          <ModalBoundary boundaryId="modal.worktree-palette" resetKey={visible}>
+            <WorktreeJumpPalette host={hostBridge} />
+          </ModalBoundary>
+        </Suspense>
+      </CommandDialog>
+    </TooltipProvider>
   )
 }

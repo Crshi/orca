@@ -1,11 +1,18 @@
-import { useCallback, useEffect, useLayoutEffect, useRef } from 'react'
+import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react'
+import { toast } from 'sonner'
+import { translate } from '@/i18n/i18n'
+import { CREATE_WORKTREE_ITEM_ID } from '@/lib/workspace/search/worktrees/worktree-palette-create-action'
 import {
-  peekPendingCmdJLoadingInput,
+  clearPendingCmdJCommands,
+  hasPendingCmdJCommands,
+  peekPendingCmdJCommands,
+  shiftPendingCmdJCommand,
+  subscribeCmdJCommandQueue,
   subscribeCmdJRowIndexJump,
-  takePendingCmdJEarlyGestures,
-  type ColdCmdJKeyGesture
+  type CmdJNavAction
 } from '@/lib/workspace/search/palette/cmd-j-row-index-jump'
 import type { WorktreeJumpPaletteFilter } from '../results/use-worktree-jump-palette-filter'
+import type { WorktreeJumpPaletteListEntries } from '../results/use-worktree-jump-palette-list-entries'
 import type { WorktreeJumpPaletteLocalState } from '../state/use-worktree-jump-palette-local-state'
 import type { WorktreeJumpPaletteQuickActions } from './use-worktree-jump-palette-quick-actions'
 import type { WorktreeJumpPaletteSections } from '../results/use-worktree-jump-palette-sections'
@@ -16,11 +23,47 @@ import type { WorktreeJumpPaletteWorktrees } from './use-worktree-jump-palette-w
 import type { WorktreeJumpPaletteTaskUrl } from '../tasks/use-worktree-jump-palette-task-url'
 import { createWorktreeJumpPaletteWorktreeHandler } from './worktree-jump-palette-create-worktree'
 
+const PAGE_STEP_ROWS = 8
+
+function stepSelectionId(
+  selectionItemIds: readonly string[],
+  currentId: string,
+  action: CmdJNavAction
+): string {
+  const count = selectionItemIds.length
+  if (count === 0) {
+    return currentId
+  }
+  const currentIndex = selectionItemIds.indexOf(currentId)
+  if (action === 'first') {
+    return selectionItemIds[0] ?? currentId
+  }
+  if (action === 'last') {
+    return selectionItemIds[count - 1] ?? currentId
+  }
+  if (action === 'next') {
+    return selectionItemIds[currentIndex === -1 ? 0 : (currentIndex + 1) % count] ?? currentId
+  }
+  if (action === 'prev') {
+    return (
+      selectionItemIds[currentIndex === -1 ? count - 1 : (currentIndex - 1 + count) % count] ??
+      currentId
+    )
+  }
+  if (action === 'page-down') {
+    const base = Math.max(0, currentIndex)
+    return selectionItemIds[Math.min(count - 1, base + PAGE_STEP_ROWS)] ?? currentId
+  }
+  const base = Math.max(0, currentIndex)
+  return selectionItemIds[Math.max(0, base - PAGE_STEP_ROWS)] ?? currentId
+}
+
 type WorktreeJumpPaletteCreateActionInput = WorktreeJumpPaletteStoreState &
   WorktreeJumpPaletteLocalState &
   WorktreeJumpPaletteFilter &
   WorktreeJumpPaletteQuickActions &
   WorktreeJumpPaletteSections &
+  WorktreeJumpPaletteListEntries &
   ReturnType<typeof useWorktreeJumpPaletteSelectionActions> &
   WorktreeJumpPaletteSelectionLifecycle &
   WorktreeJumpPaletteTaskUrl &
@@ -29,133 +72,175 @@ type WorktreeJumpPaletteCreateActionInput = WorktreeJumpPaletteStoreState &
 export function useWorktreeJumpPaletteCreateAction({
   digitShortcutItemsRef,
   paletteSections,
+  listEntries,
+  listEntryRenderKeys,
+  selectionItemIds,
+  commandSelectedItemId,
+  setSelectedItemId,
+  listedDomainReadiness,
   visible,
   hasQuery,
   query,
   scope,
   deferredQuery,
   handleSelectItem,
+  handleSelectTask,
   inputRef,
-  coldCaretRef,
-  liveScopeRef,
   setDialogElement,
   resultsReady,
   revealResultsNow,
   ...createWorktreeInput
 }: WorktreeJumpPaletteCreateActionInput) {
-  // A digit shortcut that lands before the rows exist waits for them instead of being dropped.
-  const pendingRowJumpRef = useRef<number | null>(null)
+  const { selectionMovedByUserRef } = createWorktreeInput
+  const openFilterMenuRef = useRef<(() => boolean) | null>(null)
+  const [queueVersion, setQueueVersion] = useState(0)
+
+  useEffect(() => subscribeCmdJCommandQueue(() => setQueueVersion((v) => v + 1)), [])
+
   useLayoutEffect(() => {
     digitShortcutItemsRef.current = paletteSections.visibleOpenTabItems
   }, [digitShortcutItemsRef, paletteSections])
+
+  // Fast path for live digit jumps when results are committed and no earlier commands are queued.
   useEffect(() => {
     if (!visible || hasQuery || query.length > 0 || scope === 'bots') {
-      pendingRowJumpRef.current = null
       return
     }
     return subscribeCmdJRowIndexJump((index) => {
-      if (!resultsReady) {
-        pendingRowJumpRef.current = index
-        revealResultsNow()
-        return
+      if (!resultsReady || deferredQuery !== query || hasPendingCmdJCommands()) {
+        if (!resultsReady) {
+          revealResultsNow()
+        }
+        return false
       }
       const item = digitShortcutItemsRef.current[index]
       if (item) {
         handleSelectItem(item)
       }
+      return true
     })
   }, [
+    deferredQuery,
     digitShortcutItemsRef,
     handleSelectItem,
     hasQuery,
-    query.length,
+    query,
     resultsReady,
     revealResultsNow,
     scope,
     visible
   ])
-  useEffect(() => {
-    if (!visible || hasQuery || query.length > 0 || scope === 'bots') {
-      pendingRowJumpRef.current = null
-      return
-    }
-    const index = pendingRowJumpRef.current
-    if (!resultsReady || index === null) {
-      return
-    }
-    pendingRowJumpRef.current = null
-    const item = digitShortcutItemsRef.current[index]
-    if (item) {
-      handleSelectItem(item)
-    }
-  }, [
-    digitShortcutItemsRef,
-    handleSelectItem,
-    hasQuery,
-    query.length,
-    resultsReady,
-    scope,
-    visible
-  ])
-
-  const queuedEarlyGesturesRef = useRef<ColdCmdJKeyGesture[]>([])
-  const replayingForKeyRef = useRef<string | null>(null)
-  useEffect(() => {
-    if (!visible) {
-      queuedEarlyGesturesRef.current = []
-      replayingForKeyRef.current = null
-      return
-    }
-    const replayKey = `${scope}\0${query}`
-    if (replayingForKeyRef.current !== null && replayingForKeyRef.current !== replayKey) {
-      queuedEarlyGesturesRef.current = []
-      replayingForKeyRef.current = null
-    }
-    if (!resultsReady || deferredQuery !== query) {
-      return
-    }
-    const newlyTaken = takePendingCmdJEarlyGestures()
-    if (newlyTaken.length > 0) {
-      queuedEarlyGesturesRef.current.push(...newlyTaken)
-      replayingForKeyRef.current = replayKey
-    }
-    if (queuedEarlyGesturesRef.current.length === 0) {
-      return
-    }
-    let frameId: number | null = null
-    const replayNext = (): void => {
-      frameId = null
-      const input = inputRef.current
-      const gesture = queuedEarlyGesturesRef.current.shift()
-      if (!input || !gesture) {
-        return
-      }
-      input.dispatchEvent(
-        new KeyboardEvent('keydown', {
-          key: gesture.key,
-          code: gesture.code ?? '',
-          ctrlKey: Boolean(gesture.ctrlKey),
-          metaKey: Boolean(gesture.metaKey),
-          shiftKey: Boolean(gesture.shiftKey),
-          altKey: Boolean(gesture.altKey),
-          bubbles: true,
-          cancelable: true
-        })
-      )
-      if (queuedEarlyGesturesRef.current.length > 0) {
-        // Yield a frame between gestures so React commits selection updates (e.g. ArrowDown before Enter).
-        frameId = window.requestAnimationFrame(replayNext)
-      }
-    }
-    frameId = window.requestAnimationFrame(replayNext)
-    return () => {
-      if (frameId !== null) {
-        window.cancelAnimationFrame(frameId)
-      }
-    }
-  }, [deferredQuery, inputRef, query, resultsReady, scope, visible])
 
   const handleCreateWorktree = createWorktreeJumpPaletteWorktreeHandler(createWorktreeInput)
+
+  // Drain the single ordered command queue deterministically against committed rows.
+  useEffect(() => {
+    if (!visible) {
+      return
+    }
+    if (!resultsReady || deferredQuery !== query || !hasPendingCmdJCommands()) {
+      return
+    }
+
+    let currentId = commandSelectedItemId
+    let userMoved = selectionMovedByUserRef.current
+    let selectionChanged = false
+
+    while (peekPendingCmdJCommands().length > 0) {
+      const next = peekPendingCmdJCommands()[0]!
+      if (next.kind === 'nav') {
+        shiftPendingCmdJCommand()
+        currentId = stepSelectionId(selectionItemIds, currentId, next.action)
+        userMoved = true
+        selectionChanged = true
+        continue
+      }
+      if (next.kind === 'tab-filter') {
+        shiftPendingCmdJCommand()
+        if (selectionChanged) {
+          selectionMovedByUserRef.current = userMoved
+          setSelectedItemId(currentId)
+          selectionChanged = false
+        }
+        openFilterMenuRef.current?.()
+        break
+      }
+      if (next.kind === 'row-index-jump') {
+        shiftPendingCmdJCommand()
+        if (!hasQuery && query.length === 0 && scope !== 'bots') {
+          const item = digitShortcutItemsRef.current[next.index]
+          if (item) {
+            clearPendingCmdJCommands()
+            handleSelectItem(item)
+            return
+          }
+        }
+        continue
+      }
+      // Automatic Enter (no explicit row choice) waits until listed-domain classification settles for this query.
+      if (!userMoved && listedDomainReadiness === 'loading') {
+        break
+      }
+      shiftPendingCmdJCommand()
+      if (!userMoved && listedDomainReadiness === 'failed') {
+        toast.error(
+          translate(
+            'worktreeJumpPalette.domainLookupFailed',
+            'Could not verify domain. Enter an http:// or https:// URL.'
+          )
+        )
+        clearPendingCmdJCommands()
+        break
+      }
+      if (currentId === CREATE_WORKTREE_ITEM_ID) {
+        clearPendingCmdJCommands()
+        handleCreateWorktree()
+        return
+      }
+      const matchIndex = listEntries.findIndex(
+        (entry, index) => (listEntryRenderKeys[index] ?? entry.id) === currentId
+      )
+      const matchedEntry = matchIndex !== -1 ? listEntries[matchIndex] : undefined
+      if (
+        matchedEntry &&
+        matchedEntry.type !== 'section-header' &&
+        matchedEntry.type !== 'hint' &&
+        matchedEntry.type !== 'create-worktree'
+      ) {
+        clearPendingCmdJCommands()
+        if (matchedEntry.type === 'task' && next.modKey) {
+          handleSelectTask(matchedEntry.result, true)
+        } else {
+          handleSelectItem(matchedEntry)
+        }
+        return
+      }
+    }
+
+    if (selectionChanged) {
+      selectionMovedByUserRef.current = userMoved
+      setSelectedItemId(currentId)
+    }
+  }, [
+    commandSelectedItemId,
+    deferredQuery,
+    digitShortcutItemsRef,
+    handleCreateWorktree,
+    handleSelectItem,
+    handleSelectTask,
+    hasQuery,
+    listEntries,
+    listEntryRenderKeys,
+    listedDomainReadiness,
+    query,
+    queueVersion,
+    resultsReady,
+    scope,
+    selectionItemIds,
+    selectionMovedByUserRef,
+    setSelectedItemId,
+    visible
+  ])
 
   const handleCloseAutoFocus = useCallback((event: Event) => event.preventDefault(), [])
   const focusPaletteInput = useCallback(() => inputRef.current?.focus(), [inputRef])
@@ -164,46 +249,15 @@ export function useWorktreeJumpPaletteCreateAction({
       setDialogElement(node?.closest<HTMLElement>('[role="dialog"]') ?? null),
     [setDialogElement]
   )
-  const handleOpenAutoFocus = useCallback(
-    (event: Event) => {
-      const latestSnapshot = peekPendingCmdJLoadingInput()
-      const caret = latestSnapshot
-        ? (() => {
-            const offset =
-              liveScopeRef.current === 'bots' &&
-              latestSnapshot.enteredBotScope &&
-              (latestSnapshot.query.startsWith('@') || latestSnapshot.query.startsWith('＠'))
-                ? 1
-                : 0
-            return {
-              start: Math.max(0, latestSnapshot.selectionStart - offset),
-              end: Math.max(0, latestSnapshot.selectionEnd - offset)
-            }
-          })()
-        : coldCaretRef.current
-      if (!caret) {
-        return
-      }
-      coldCaretRef.current = null
-      const input = inputRef.current
-      if (!input) {
-        return
-      }
-      // Preserve the exact caret from the cold-load fallback so Radix autofocus does not select-all and overwrite typed text.
-      event.preventDefault()
-      input.focus({ preventScroll: true })
-      const start = Math.min(caret.start, input.value.length)
-      const end = Math.min(caret.end, input.value.length)
-      input.setSelectionRange(start, end)
-    },
-    [coldCaretRef, inputRef, liveScopeRef]
-  )
+  const registerOpenFilterMenu = useCallback((opener: (() => boolean) | null) => {
+    openFilterMenuRef.current = opener
+  }, [])
   return {
     handleCreateWorktree,
     handleCloseAutoFocus,
     focusPaletteInput,
     setDialogElementFromNode,
-    handleOpenAutoFocus
+    registerOpenFilterMenu
   }
 }
 

@@ -14,6 +14,7 @@ import { lookupGitHubWorkItemForSource } from '@/lib/work-items/github/github-wo
 import { activateAndRevealWorkspace } from '@/lib/workspace/activation/worktree-activation'
 import { selectActivityInboxEnabled } from '@/lib/activity-center-enabled'
 import { queueWorkspaceActivationTerminalFocus } from '@/lib/workspace/activation/workspace-activation-terminal-focus'
+import { markCmdJSessionSkipRestoreFocus } from '@/lib/workspace/search/palette/cmd-j-row-index-jump'
 import { useAppStore } from '@/store/index'
 import { isGitRepoKind } from '../../../../../shared/repository/repo-kind'
 import { buildTaskSourceContextFromRepo } from '../../../../../shared/work-items/task-source-context'
@@ -59,6 +60,7 @@ export function createWorktreeJumpPaletteWorktreeHandler({
     const ghNumber = parseGitHubIssueOrPRNumber(trimmed)
     const openComposer = (data: Record<string, unknown>): void => {
       skipRestoreFocusRef.current = true
+      markCmdJSessionSkipRestoreFocus()
       prefetchCreateWorkspaceBaseForComposer(
         typeof data.initialRepoId === 'string' ? data.initialRepoId : undefined
       )
@@ -105,6 +107,7 @@ export function createWorktreeJumpPaletteWorktreeHandler({
                 : { prefilledName: trimmed }
             unsubscribe()
             skipRestoreFocusRef.current = true
+            markCmdJSessionSkipRestoreFocus()
             prefetchCreateWorkspaceBaseForComposer(
               typeof data.initialRepoId === 'string' ? data.initialRepoId : undefined
             )
@@ -203,6 +206,7 @@ export function createWorktreeJumpPaletteWorktreeHandler({
           return
         }
         skipRestoreFocusRef.current = true
+        markCmdJSessionSkipRestoreFocus()
         closeModal()
         if (!queueWorkspaceActivationTerminalFocus(activeMatch.id, activation)) {
           focusFallbackSurface()
@@ -226,6 +230,7 @@ export function createWorktreeJumpPaletteWorktreeHandler({
       const token = createLookupGuard.start()
       preserveCreateLookupOnCloseRef.current = true
       skipRestoreFocusRef.current = true
+      markCmdJSessionSkipRestoreFocus()
       recordFeatureInteraction('cmd-j-create-workspace')
       closeModal()
       void lookupGitHubWorkItemForSource({
