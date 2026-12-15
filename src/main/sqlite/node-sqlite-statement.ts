@@ -29,7 +29,8 @@ export class NodeSqliteStatement implements SqliteStatement {
     /** Database and SQL named in main-thread stall reports. */
     private readonly database = '',
     private readonly sql = '',
-    readBigInts = false
+    readBigInts = false,
+    private readonly onActivity?: () => void
   ) {
     this.integers = new SqliteIntegerReader(readBigInts)
     this.statement = this.prepareStatement()
@@ -47,6 +48,7 @@ export class NodeSqliteStatement implements SqliteStatement {
   }
 
   all(...parameters: SqliteBindings): SqliteRow[] {
+    this.onActivity?.()
     const call = enterSyncCall(this.database, this.sql)
     let rows: SqliteRow[]
     let ephemeral: SqliteStatement | undefined
@@ -68,6 +70,7 @@ export class NodeSqliteStatement implements SqliteStatement {
   }
 
   get(...parameters: SqliteBindings): SqliteRow | undefined {
+    this.onActivity?.()
     const call = enterSyncCall(this.database, this.sql)
     let row: SqliteRow | undefined
     let ephemeral: SqliteStatement | undefined
@@ -84,6 +87,7 @@ export class NodeSqliteStatement implements SqliteStatement {
   }
 
   run(...parameters: SqliteBindings): StatementResultingChanges {
+    this.onActivity?.()
     const call = enterSyncCall(this.database, this.sql)
     let ephemeral: SqliteStatement | undefined
     try {
@@ -98,6 +102,7 @@ export class NodeSqliteStatement implements SqliteStatement {
   }
 
   *iterate(...parameters: SqliteBindings): IterableIterator<SqliteRow> {
+    this.onActivity?.()
     let rows: IterableIterator<SqliteRow> | undefined
     let ephemeral: SqliteStatement | undefined
     let finished = false
