@@ -98,6 +98,9 @@ export async function initDaemonPtyProvider(
     })
     releaseDaemonAdoptionLease(newSpawner.getHandle())
     await abortedStartupAdapter.disconnectOnly()
+    if (signal.reason === 'shutdown-kill') {
+      await newSpawner.shutdown().catch(() => {})
+    }
     return
   }
 
@@ -172,6 +175,9 @@ export async function initDaemonPtyProvider(
     if (signal?.aborted) {
       // Recheck after discovery; release uninstalled leases without killing live sessions.
       await routedAdapter.disconnectOnly()
+      if (signal.reason === 'shutdown-kill') {
+        await newSpawner.shutdown().catch(() => {})
+      }
       return
     }
   } catch (error) {

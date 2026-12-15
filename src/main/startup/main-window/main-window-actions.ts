@@ -35,7 +35,10 @@ import {
   explainStopAllSessionsUnavailable
 } from '../quit/quit-and-stop-all-sessions-prompt'
 import { isHoldingForNewerProtocolDaemon } from '../../daemon/providers/routing/daemon-newer-protocol-hold'
-import { getDaemonProvider } from '../../daemon/providers/lifecycle/daemon-provider-state'
+import {
+  getDaemonProvider,
+  isDeferredDaemonInitPending
+} from '../../daemon/providers/lifecycle/daemon-provider-state'
 import type { MainWindowOpenOptions } from '../../window/main-window/main-window-contracts'
 import type { DesktopActivationRequest } from '../serve-launch/serve-desktop-activation'
 import type { OpenInMainWindowRequest } from '../../../shared/window-ownership/main-window-view-request'
@@ -205,7 +208,7 @@ export function quitAndStopAllSessionsFromUserCommand(): void {
   // Why before asking: without a daemon provider (starting or failed) or with a newer version's daemon held,
   // Kill all can't list every session, so it would close every tab and then refuse.
   const ask: typeof confirmQuitAndStopAllSessions =
-    getDaemonProvider() && !isHoldingForNewerProtocolDaemon()
+    (getDaemonProvider() || isDeferredDaemonInitPending()) && !isHoldingForNewerProtocolDaemon()
       ? confirmQuitAndStopAllSessions
       : explainStopAllSessionsUnavailable
   void ask(showMessageBoxOnMainWindow)
