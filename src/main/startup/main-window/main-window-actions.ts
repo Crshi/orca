@@ -37,7 +37,7 @@ import {
 import { isHoldingForNewerProtocolDaemon } from '../../daemon/providers/routing/daemon-newer-protocol-hold'
 import {
   getDaemonProvider,
-  isDeferredDaemonIdleAndEligible
+  isDeferredDaemonProvenEmpty
 } from '../../daemon/providers/lifecycle/daemon-provider-state'
 import type { MainWindowOpenOptions } from '../../window/main-window/main-window-contracts'
 import type { DesktopActivationRequest } from '../serve-launch/serve-desktop-activation'
@@ -205,32 +205,33 @@ export function quitAndStopAllSessionsFromUserCommand(): void {
   if (mainWindow()) {
     showMainWindowFromTray()
   }
-  // Why before asking: without a daemon provider (starting or failed) or with a newer version's daemon held,
-  // Kill all can't list every session, so it would close every tab and then refuse.
-  const ask: typeof confirmQuitAndStopAllSessions =
-    (getDaemonProvider() || isDeferredDaemonIdleAndEligible()) && !isHoldingForNewerProtocolDaemon()
+  // Why before asking and before dispatching: without a daemon provider (starting, failed, or an
+  // unproven endpoint on disk) or with a newer version's daemon held, Kill all can't list every session.
+  const canStopAll = async (): Promise<boolean> =>
+    !isHoldingForNewerProtocolDaemon() &&
+    (Boolean(getDaemonProvider()) || (await isDeferredDaemonProvenEmpty()))
+  void (async () => {
+    const prompt = (await canStopAll())
       ? confirmQuitAndStopAllSessions
       : explainStopAllSessionsUnavailable
-  void ask(showMessageBoxOnMainWindow)
-    .then(async (confirmed) => {
-      if (!confirmed) {
-        return
-      }
-      const ready = await ensureMainWindowForUserAction()
-      if (!ready) {
-        console.warn('[quit] Quit Completely confirmed, but no main window could take the request')
-        return
-      }
+    if (!(await prompt(showMessageBoxOnMainWindow))) {
+      return
+    }
+    if (!(await canStopAll())) {
+      await explainStopAllSessionsUnavailable(showMessageBoxOnMainWindow)
+      return
+    }
+    const ready = await ensureMainWindowForUserAction()
+    if (ready) {
       state.pendingQuitAndStopAllSessions.mark(
         ready.window.webContents.id,
         QUIT_AND_STOP_ALL_SESSIONS_REQUEST_TTL_MS
       )
       ready.window.webContents.send('ui:quitAndStopAllSessions')
-    })
+    }
+  })()
     .catch((error) => console.error('[quit] Quit Completely failed:', error))
-    .finally(() => {
-      quitAndStopAllSessionsConfirming = false
-    })
+    .finally(() => (quitAndStopAllSessionsConfirming = false))
 }
 
 /** One-shot: true only for the renderer the confirmed request was sent to, before it expires. */
