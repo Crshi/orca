@@ -25058,7 +25058,8 @@
         "notHeld": "Impossible de le renvoyer"
       },
       "needsYou": {
-        "tag": "Vous attend"
+        "tag": "Vous attend",
+        "answered": "Répondue"
       },
       "botFold": {
         "count": "{{count}} mises à jour",

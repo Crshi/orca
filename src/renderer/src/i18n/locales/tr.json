@@ -25201,7 +25201,8 @@
         "notHeld": "Yeniden gönderilemedi"
       },
       "needsYou": {
-        "tag": "Sizden işlem bekliyor"
+        "tag": "Sizden işlem bekliyor",
+        "answered": "Yanıtlandı"
       },
       "botFold": {
         "count": "{{count}} güncelleme",
