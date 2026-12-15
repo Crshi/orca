@@ -34,6 +34,7 @@ import {
 } from '../../launch/daemon-out-of-process-launcher'
 import type { DaemonProvider } from './daemon-provider-routing'
 import { installDaemonProvider } from './daemon-provider-state'
+import { rememberAbandonedDaemonSpawner } from './daemon-provider-lazy-init'
 import { DegradedDaemonPtyProvider } from '../routing/degraded-daemon-pty-provider'
 import { trackDaemonAdopted } from '../../observability/daemon-adoption-telemetry-event'
 import { readDaemonPidRecord } from '../../endpoint/identity/daemon-endpoint-incarnation'
@@ -60,10 +61,31 @@ function logDaemonMilestone(event: string, details: Record<string, unknown> = {}
   }
 }
 
+export type InitDaemonPtyProviderOptions = DaemonLaunchPolicy & {
+  shouldInstall?: () => boolean
+  shouldKillOnAbort?: () => boolean
+}
+
 export async function initDaemonPtyProvider(
   signal?: AbortSignal,
-  options: DaemonLaunchPolicy = {}
+  options: InitDaemonPtyProviderOptions = {}
 ): Promise<void> {
+  const isInstallCanceled = (): boolean =>
+    Boolean(signal?.aborted) || options.shouldInstall?.() === false
+  const shouldKillOnCancel = (): boolean =>
+    signal?.reason === 'shutdown-kill' || options.shouldKillOnAbort?.() === true
+  const finishCanceledStartup = async (
+    newSpawner: DaemonSpawner,
+    adapterToDisconnect: { disconnectOnly: () => Promise<void> }
+  ): Promise<void> => {
+    releaseDaemonAdoptionLease(newSpawner.getHandle())
+    await adapterToDisconnect.disconnectOnly().catch(() => {})
+    if (shouldKillOnCancel()) {
+      await newSpawner.shutdown().catch(() => {})
+    } else {
+      rememberAbandonedDaemonSpawner(newSpawner)
+    }
+  }
   logDaemonMilestone('daemon-init-start')
   // Exercise startup-gate timeout by making daemon init deterministically outlast it.
   const e2eInitDelayMs = Number(process.env.ORCA_E2E_DAEMON_INIT_DELAY_MS)
@@ -87,7 +109,7 @@ export async function initDaemonPtyProvider(
   const launchMode = newSpawner.getHandle()?.mode
   const quarantine = newSpawner.getHandle()?.quarantine
   logDaemonMilestone('daemon-current-ready')
-  if (signal?.aborted) {
+  if (isInstallCanceled()) {
     // Fallback PTYs may already exist; release the late daemon lease without replacing their provider.
     const abortedStartupAdapter = new DaemonPtyAdapter({
       socketPath: info.socketPath,
@@ -96,11 +118,7 @@ export async function initDaemonPtyProvider(
       profileScope: runtimeDir,
       runtimeDir
     })
-    releaseDaemonAdoptionLease(newSpawner.getHandle())
-    await abortedStartupAdapter.disconnectOnly()
-    if (signal.reason === 'shutdown-kill') {
-      await newSpawner.shutdown().catch(() => {})
-    }
+    await finishCanceledStartup(newSpawner, abortedStartupAdapter)
     return
   }
 
@@ -135,6 +153,10 @@ export async function initDaemonPtyProvider(
     // Overlap temporary and permanent leases so adoption never leaves a gap.
     await newAdapter.establishLifecycleLease()
     releaseDaemonAdoptionLease(newSpawner.getHandle())
+    if (isInstallCanceled()) {
+      await finishCanceledStartup(newSpawner, newAdapter)
+      return
+    }
     // A daemon kept at launch (busy, or not handed over) is replaced once it drains.
     newAdapter.watchStaleBundleDaemon()
 
@@ -172,12 +194,9 @@ export async function initDaemonPtyProvider(
     } else if (routedAdapter instanceof DaemonPtyRouter) {
       await routedAdapter.discoverLegacySessions()
     }
-    if (signal?.aborted) {
-      // Recheck after discovery; release uninstalled leases without killing live sessions.
-      await routedAdapter.disconnectOnly()
-      if (signal.reason === 'shutdown-kill') {
-        await newSpawner.shutdown().catch(() => {})
-      }
+    if (isInstallCanceled()) {
+      // Recheck right before install; release uninstalled leases without killing live sessions.
+      await finishCanceledStartup(newSpawner, routedAdapter)
       return
     }
   } catch (error) {

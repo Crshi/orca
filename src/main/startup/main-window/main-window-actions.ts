@@ -37,7 +37,7 @@ import {
 import { isHoldingForNewerProtocolDaemon } from '../../daemon/providers/routing/daemon-newer-protocol-hold'
 import {
   getDaemonProvider,
-  isDeferredDaemonInitPending
+  isDeferredDaemonIdleAndEligible
 } from '../../daemon/providers/lifecycle/daemon-provider-state'
 import type { MainWindowOpenOptions } from '../../window/main-window/main-window-contracts'
 import type { DesktopActivationRequest } from '../serve-launch/serve-desktop-activation'
@@ -208,7 +208,7 @@ export function quitAndStopAllSessionsFromUserCommand(): void {
   // Why before asking: without a daemon provider (starting or failed) or with a newer version's daemon held,
   // Kill all can't list every session, so it would close every tab and then refuse.
   const ask: typeof confirmQuitAndStopAllSessions =
-    (getDaemonProvider() || isDeferredDaemonInitPending()) && !isHoldingForNewerProtocolDaemon()
+    (getDaemonProvider() || isDeferredDaemonIdleAndEligible()) && !isHoldingForNewerProtocolDaemon()
       ? confirmQuitAndStopAllSessions
       : explainStopAllSessionsUnavailable
   void ask(showMessageBoxOnMainWindow)
