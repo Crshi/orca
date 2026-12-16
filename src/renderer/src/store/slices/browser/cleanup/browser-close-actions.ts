@@ -21,6 +21,7 @@ import { releaseDocPreviewGrant } from '@/lib/browser/documents/doc-preview-gran
 import { destroyWorkspaceWebviews } from './browser-webview-cleanup'
 import { omitRecordKeys } from '../../worktrees/teardown/record-key-omission'
 import { landOnEmptiedWorktree } from '../../tabs/tabs-empty-workspace'
+import { forgetDesktopCreatedServerTab } from '@/store/workspace-layout/frames/desktop-created-server-tabs'
 import {
   forgetBrowserAgentPage,
   forgetBrowserAgentWorktree
@@ -37,6 +38,7 @@ export function createBrowserCloseActions(
 ): Pick<BrowserSlice, 'closeBrowserTab' | 'shutdownWorktreeBrowsers'> {
   return {
     closeBrowserTab: (tabId, options) => {
+      forgetDesktopCreatedServerTab(tabId)
       // Cleanup unwinds unfinished creation: no host page close and no user reopen history.
       const isCleanup = options?.reason === 'cleanup'
       const closeHere = (drawn?: DrawnBrowserTab): void => {

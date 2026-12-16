@@ -1,9 +1,14 @@
-import { makeWorktree } from '@/store/slices/worktrees/worktree.test-fixture'
-import { applyMovedInSessionRehydration } from '../../window-ownership/window-ownership-move-in-apply'
+import { markStructuredAgentSessionLaunchCancelledSilently } from '@/lib/agent-session/launch/structured-agent-session-launch-cancel'
+import { tearDownRemovedWorktreeRendererState } from '@/store/slices/worktrees/teardown/removed-worktree-renderer-teardown'
+import { captureWorktreeStateBeforeRemoval } from '@/store/slices/worktrees/teardown/worktree-state-before-removal'
+import {
+  noteDesktopCreatedServerTab,
+  forgetDesktopCreatedServerTab
+} from '@/store/workspace-layout/frames/desktop-created-server-tabs'
 import { structuredAgentSessionTabId } from '../../../../../shared/agent-session/view/chat-pane-address'
 import { useAppStore } from '@/store/index'
 import { holdFrameDrawnProvisionalChatTab } from '@/store/workspace-layout/frames/frame-drawn-chat-tab-placement'
-import * as receipts from '@/store/workspace-layout/frames/desktop-created-server-tabs'
+import * as receipts from '@/store/workspace-layout/frames/provisional-chat-tabs'
 import * as unlisted from '@/lib/agent-session/launch/pane/structured-agent-session-unlisted-created-chats'
 import { createStructuredLaunchCallerGroup } from '@/lib/agent-session/launch/structured-agent-session-launch-callers'
 import * as launches from '@/lib/agent-session/launch/structured-agent-session-launch-state-store'
@@ -30,10 +35,7 @@ import { setWindowOwnershipSnapshot } from '@/lib/workspace/ownership/window-own
 import { layoutFrameSourceHolds } from '../frames/layout-frame-source-holds'
 import { createTestStore } from '../../../store/testing/app-store-test-fixture'
 import { mainLayoutFrameSender } from '../testing/main-loaded-layout-frames.test-fixture'
-import {
-  pendingChatLaunch,
-  savedSimulatorSession
-} from './testing/server-layout-provisional-tabs.test-fixture'
+import { pendingChatLaunch } from './testing/server-layout-provisional-tabs.test-fixture'
 import {
   CAPABLE,
   createFakeLayoutStreams,
@@ -589,7 +591,7 @@ describe('paired server layout frames lifecycle (C3/C4 edge cases)', () => {
     })
     const c = chat()
     const pending = (id = c.id) =>
-      [ENV, 'other'].filter((env) => receipts.hasDesktopCreatedServerTab(env, WT, id))
+      [ENV, 'other'].filter((env) => receipts.hasProvisionalChatTab(env, WT, id))
     function start(install = true) {
       const store = harness.mirroredStore()
       const streams = mocks.streams!
@@ -619,13 +621,13 @@ describe('paired server layout frames lifecycle (C3/C4 edge cases)', () => {
       const order = () => groups().flatMap((g) => g.tabOrder)
       const selected = () =>
         groups().find((g) => g.id === store.getState().activeGroupIdByWorktree[WT])?.activeTabId
-      const held = receipts.desktopCreatedServerTabHolds(ENV, store.getState)
+      const held = receipts.provisionalChatHolds(ENV, store.getState)
       return { store, snapshot, publish, draw, order, selected, send, held }
     }
 
     afterEach(() => {
-      receipts.forgetDesktopCreatedServerTabsOf(WT, host)
-      receipts.forgetDesktopCreatedServerTabsOf(WT, toRuntimeExecutionHostId('other'))
+      receipts.forgetProvisionalChatTabs(WT, host)
+      receipts.forgetProvisionalChatTabs(WT, toRuntimeExecutionHostId('other'))
       launches.clearStructuredLaunchStateStoreForTests()
       resetStructuredAgentLaunchPersistenceForTests()
       unlisted.forgetUnlistedCreatedChat(WT, c.entityId)
@@ -701,116 +703,58 @@ describe('paired server layout frames lifecycle (C3/C4 edge cases)', () => {
       expect(selected()).toBe(c.id)
     })
 
-    it.each(['owned', 'removed', 'transferred'])(
-      'reconciles late move-in Simulator rows only while owned and gated (%s)',
-      async (mode) => {
-        const { store, snapshot, send, publish, order } = start()
-        store.setState({
-          worktreesByRepo: {
-            repo: [
-              makeWorktree({
-                id: WT,
-                repoId: 'repo',
-                path: '/worktree',
-                hostId: host,
-                runtimeOwnerEnvironmentId: ENV
-              })
-            ]
-          }
-        })
-        const identity = workspaceIdentityOf(host, WT)
-        const session = savedSimulatorSession()
+    it('ignores a restored Chat with a legacy desktop receipt but no launch evidence', async () => {
+      const { store, snapshot, draw, order } = start(false)
+      draw()
+      noteDesktopCreatedServerTab(ENV, WT, c.id)
+      try {
+        harness.install(store)
         await snapshot(serverLayout([setup]))
-        if (mode === 'removed') {
-          await send({ type: 'removed', key: WT })
-        } else if (mode === 'transferred') {
-          setWindowOwnershipSnapshot({ claims: [], ownerByWorkspace: { [identity]: 'elsewhere' } })
-        }
-        try {
-          applyMovedInSessionRehydration({
-            store,
-            environmentId: ENV,
-            snapshot: { claims: [], ownerByWorkspace: {} },
-            entries: [{ identity, workspaceKey: WT }],
-            stillOwned: [WT],
-            session
-          })
-          expect(order()).toContain('sim')
-          expect(pending('sim')).toEqual(mode === 'owned' ? [ENV] : [])
-          if (mode === 'owned') {
-            await publish(setup, c)
-            expect(order()).toContain('sim')
-            expect(order()).toContain(c.id)
-          }
-        } finally {
-          setWindowOwnershipSnapshot({ claims: [], ownerByWorkspace: {} })
-        }
+        expect(order()).toEqual([setupId])
+        expect(pending()).toEqual([])
+      } finally {
+        forgetDesktopCreatedServerTab(c.id)
       }
-    )
-
-    it.each(['workspace', 'split'])(
-      'derives a restored Simulator hold on first draw and %s ownership return until close',
-      async (transfer) => {
-        const { store, snapshot, order, held } = start()
-        store.getState().createUnifiedTab(WT, 'simulator', {
-          id: 'sim',
-          label: 'Simulator',
-          executionHostId: host
-        })
-        expect(pending('sim')).toEqual([])
-        await snapshot(serverLayout([setup]))
-        expect(order()).toContain('sim')
-        expect(held.isTabHeld(WT, 'sim')).toBe(true)
-        const identity = workspaceIdentityOf(host, WT)
-        setWindowOwnershipSnapshot(
-          transfer === 'workspace'
-            ? { claims: [], ownerByWorkspace: { [identity]: 'elsewhere' } }
-            : {
-                claims: [],
-                ownerByWorkspace: {},
-                splitByWorkspace: { [identity]: [{ windowKey: 'elsewhere', tabIds: ['sim'] }] }
-              }
-        )
-        try {
-          expect(pending('sim')).toEqual([])
-        } finally {
-          setWindowOwnershipSnapshot({ claims: [], ownerByWorkspace: {} })
-        }
-        expect(held.isTabHeld(WT, 'sim')).toBe(true)
-        store.getState().closeUnifiedTab('sim')
-        expect(pending('sim')).toEqual([])
-      }
-    )
-
-    it('retires a restored Simulator already listed on the first frame', async () => {
-      const { store, snapshot, order, held } = start()
-      store
-        .getState()
-        .createUnifiedTab(WT, 'simulator', { id: 'sim', label: 'Simulator', executionHostId: host })
-      receipts.noteDesktopCreatedServerTab(ENV, WT, 'sim')
-      await snapshot(serverLayout([setup, { ...c, id: 'sim', entityId: 'sim', kind: 'simulator' }]))
-      expect(order().filter((id) => id === 'sim')).toHaveLength(1)
-      expect(held.isTabHeld(WT, 'sim')).toBe(false)
-      expect(pending('sim')).toEqual([])
     })
 
-    it('admits a late route with a replied chat and a desktop simulator but drops a stale mirror row', async () => {
-      const { store, snapshot, draw, order, held } = start(false)
+    it('retires only the cancelled launch before its first frame', () => {
+      const { draw } = start()
+      pendingChatLaunch(c.entityId)
+      draw()
+      draw(chat('D'))
+      markStructuredAgentSessionLaunchCancelledSilently(WT, c.entityId, host)
+      expect(pending()).toEqual([])
+      expect(pending(chat('D').id)).toEqual([ENV])
+    })
+
+    it('retires worktree holds even when a listing already removed the rows', async () => {
+      const store = createTestStore()
+      vi.stubGlobal('window', { api: { ephemeralVm: { listRuntimes: async () => [] } } })
+      receipts.noteProvisionalChatTab(ENV, WT, c.id)
+      receipts.noteProvisionalChatTab('other', WT, c.id)
+      await tearDownRemovedWorktreeRendererState({
+        get: store.getState,
+        set: store.setState,
+        worktreeId: WT,
+        hostId: host,
+        requiredExecutionHostId: host,
+        beforeRemoval: captureWorktreeStateBeforeRemoval(store.getState(), WT, host)
+      })
+      expect(pending()).toEqual(['other'])
+    })
+
+    it('admits a late route with a replied chat and drops a stale mirror row', async () => {
+      const { store, snapshot, draw, order } = start(false)
       draw()
       unlisted.recordUnlistedCreatedChat(WT, c.entityId, host)
-      store
-        .getState()
-        .createUnifiedTab(WT, 'simulator', { id: 'sim', label: 'Simulator', executionHostId: host })
       mocks.owners.delete(WT)
       harness.install(store)
       await snapshot(serverLayout([setup]))
       mocks.owners.set(WT, ENV)
       store.setState({ repos: [] })
       await settle()
-      expect(order().sort()).toEqual([setupId, c.id, 'sim'].sort())
+      expect(order().sort()).toEqual([setupId, c.id].sort())
       expect(pending()).toEqual([ENV])
-      receipts.forgetDesktopCreatedServerTabsOf(WT, host)
-      expect(held.isTabHeld(WT, 'sim')).toBe(false)
     })
 
     it('retires a refusal without synthesizing a Retry tab', async () => {
@@ -863,8 +807,8 @@ describe('paired server layout frames lifecycle (C3/C4 edge cases)', () => {
       launches.notifyStructuredLaunchListeners(c.entityId)
       launches.clearStructuredLaunchStateStoreForTests()
       draw()
-      receipts.noteDesktopCreatedServerTab(ENV, WT, 'missing')
-      receipts.noteDesktopCreatedServerTab('other', WT, c.id)
+      receipts.noteProvisionalChatTab(ENV, WT, 'missing')
+      receipts.noteProvisionalChatTab('other', WT, c.id)
       harness.install(store)
       await snapshot(serverLayout([setup]))
       expect(order()).toContain(c.id)

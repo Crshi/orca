@@ -6,10 +6,7 @@ import {
   lastVerifiedRuntimeStatus
 } from '../../../../../shared/remote-runtime/host-status/runtime-host-status'
 import { toRuntimeExecutionHostId } from '../../../../../shared/execution-host/execution-host'
-import {
-  MAIN_WINDOW_KEY,
-  type WindowOwnershipSnapshot
-} from '../../../../../shared/window-ownership/window-claims'
+import { MAIN_WINDOW_KEY } from '../../../../../shared/window-ownership/window-claims'
 import {
   LAYOUT_EMPTY_GROUPS_CAPABILITY,
   LAYOUT_INTENTS_RUNTIME_CAPABILITY,
@@ -21,8 +18,7 @@ import {
   getWindowOwnershipSnapshot,
   isCurrentTabWindowWorkspace,
   isWorkspaceOwnedByThisWindow,
-  subscribeWindowOwnershipSnapshot,
-  workspaceRefForRenderer
+  subscribeWindowOwnershipSnapshot
 } from '@/lib/workspace/ownership/window-ownership-client'
 import {
   setPureClientPartitionFrozen,
@@ -66,42 +62,10 @@ export function resolveWantedServerStreams(
   return wanted
 }
 
-// Split claims invert the default owner's membership. IPC clones lists even when only tab order changed.
-function splitMembershipChanged(
-  previous: WindowOwnershipSnapshot,
-  next: WindowOwnershipSnapshot,
-  identity: string,
-  windowKey: string
-): boolean {
-  const before = previous.splitByWorkspace?.[identity] ?? []
-  const after = next.splitByWorkspace?.[identity] ?? []
-  if (
-    before.length === after.length &&
-    before.every((entry, i) => {
-      const other = after[i]!
-      return (
-        entry.windowKey === other.windowKey &&
-        entry.tabIds.length === other.tabIds.length &&
-        entry.tabIds.every((id, j) => id === other.tabIds[j])
-      )
-    })
-  ) {
-    return false
-  }
-  const ownsWorkspace = (next.ownerByWorkspace[identity] ?? MAIN_WINDOW_KEY) === windowKey
-  const exceptions = (entries: typeof before) =>
-    entries.flatMap((entry) =>
-      (entry.windowKey === windowKey) !== ownsWorkspace ? entry.tabIds : []
-    )
-  const oldIds = new Set(exceptions(before))
-  const newIds = exceptions(after)
-  return oldIds.size !== newIds.length || newIds.some((id) => !oldIds.has(id))
-}
-
 /** Notify a pure-client paired server stream whenever desktop window ownership changes for this server's workspaces. */
 export function watchPairedServerOwnershipChanges(
   environmentId: string,
-  onChanged: (transferred: ReadonlySet<string>) => void
+  onChanged: () => void
 ): () => void {
   const targetHostId = toRuntimeExecutionHostId(environmentId)
   let prev = getWindowOwnershipSnapshot()
@@ -110,36 +74,16 @@ export function watchPairedServerOwnershipChanges(
     if (next === prev) {
       return
     }
-    const windowKey = currentWindowKey()
     const { arrived, departed } = diffWindowOwnershipArrivals(
       prev,
       next,
-      windowKey,
+      currentWindowKey(),
       (hostId) => hostId === targetHostId
     )
     const splitChanged = prev.splitByWorkspace !== next.splitByWorkspace
-    const transferred = new Set([...arrived, ...departed])
-    if (splitChanged) {
-      for (const identity of new Set([
-        ...Object.keys(prev.splitByWorkspace ?? {}),
-        ...Object.keys(next.splitByWorkspace ?? {})
-      ])) {
-        if (prev.splitByWorkspace?.[identity] === next.splitByWorkspace?.[identity]) {
-          continue
-        }
-        const ref = workspaceRefForRenderer(identity)
-        if (
-          ref.hostId === targetHostId &&
-          !transferred.has(ref.workspaceKey) &&
-          splitMembershipChanged(prev, next, identity, windowKey)
-        ) {
-          transferred.add(ref.workspaceKey)
-        }
-      }
-    }
     prev = next
-    if (transferred.size > 0 || splitChanged) {
-      onChanged(transferred)
+    if (arrived.length > 0 || departed.length > 0 || splitChanged) {
+      onChanged()
     }
   })
 }
@@ -195,7 +139,6 @@ export function createServerLayoutApplyRoute(options: {
     'serverTabId' | 'desktopTabId' | 'serverLayout'
   >
   readonly redraw: () => void
-  readonly reconcileHydratedTabs: () => void
   readonly capabilities: readonly string[]
 }): ServerLayoutApplyRoute {
   const { environmentId, worktreeId, translator, redraw, capabilities } = options
@@ -204,7 +147,6 @@ export function createServerLayoutApplyRoute(options: {
     serverTabId: (desktopTabId) => translator.serverTabId(worktreeId, desktopTabId),
     desktopTabId: (serverTabId) => translator.desktopTabId(worktreeId, serverTabId),
     redraw,
-    reconcileHydratedTabs: options.reconcileHydratedTabs,
     holdsEmptyGroups: capabilities.includes(LAYOUT_EMPTY_GROUPS_CAPABILITY),
     serverLayout: () => translator.serverLayout(worktreeId)
   }

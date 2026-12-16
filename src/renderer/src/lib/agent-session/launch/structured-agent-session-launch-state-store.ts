@@ -2,8 +2,8 @@ import { useAppStore } from '@/store/index'
 import { structuredLaunchSlotTabId } from './structured-agent-session-launch-slot'
 import {
   drawnServerTabIndex,
-  forgetDesktopCreatedServerTabsOf
-} from '@/store/workspace-layout/frames/desktop-created-server-tabs'
+  forgetProvisionalChatTabs
+} from '@/store/workspace-layout/frames/provisional-chat-tabs'
 import { holdFrameDrawnProvisionalChatTab } from '@/store/workspace-layout/frames/frame-drawn-chat-tab-placement'
 import { launchStateLifecycle } from './structured-agent-session-launch-lifecycle'
 import type { StructuredLaunchFailure } from './structured-agent-session-launch-failure'
@@ -69,7 +69,7 @@ export function notifyStructuredLaunchListeners(sessionIds?: string | readonly s
       if (target.kind === 'environment' && previous !== record?.lifecycle) {
         const id = structuredLaunchSlotTabId(sessionId, params.tabId)
         if (record?.lifecycle === 'failed' || state.cancelled) {
-          forgetDesktopCreatedServerTabsOf(worktreeId, executionHostId, id)
+          forgetProvisionalChatTabs(worktreeId, executionHostId, id)
         } else if (
           record?.lifecycle === 'pending' &&
           state.callers.attempt.kind === 'retry' &&

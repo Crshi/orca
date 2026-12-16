@@ -12,7 +12,7 @@ import {
   serverLayoutApplyRoute
 } from '@/runtime/workspace-layout/server/server-layout-apply-routes'
 import { isFrameDrawnServerWorkspace } from '@/runtime/web-session-tabs-sync/frame-drawn/frame-drawn-server-workspace-set'
-import { noteDesktopCreatedServerTab } from './desktop-created-server-tabs'
+import { noteProvisionalChatTab } from './provisional-chat-tabs'
 import type { StructuredLaunchSurfaceAddress } from '../../../lib/agent-session/launch/structured-agent-session-launch-record'
 
 function frameDrawnEnvironment(
@@ -32,7 +32,7 @@ export function holdFrameDrawnProvisionalChatTab(
   tabId: string
 ): void {
   if (target?.kind === 'environment' && hasServerLayoutProvider(target.environmentId)) {
-    noteDesktopCreatedServerTab(target.environmentId, worktreeId, tabId)
+    noteProvisionalChatTab(target.environmentId, worktreeId, tabId)
   }
 }
 

@@ -11,7 +11,6 @@ export type ServerLayoutApplyRoute = {
   desktopTabId: (serverTabId: string) => string
   /** Draws the workspace from the server's frames again, over whatever the window drew. */
   redraw: () => void
-  reconcileHydratedTabs?: () => void
   /** The server's main takes empty-group commands (LAYOUT_EMPTY_GROUPS_CAPABILITY). */
   holdsEmptyGroups?: boolean
   /** Latest server-native published layout for this workspace (used for server entityId lookup). */

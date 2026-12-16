@@ -1,3 +1,4 @@
+import { forgetDesktopCreatedServerTab } from '@/store/workspace-layout/frames/desktop-created-server-tabs'
 import { editorTabRetirement } from '../editor/tabs/editor-tab-retirement'
 import type { Tab } from '../../../../../shared/workspace-layout/tab-groups/tab-types'
 import type { AppState } from '../../types'
@@ -36,7 +37,7 @@ import { isEditorTabContentType } from '../editor/tabs/editor-tab-content-type'
 import type { TuiAgent } from '../../../../../shared/agent-launch/catalog/tui-agent'
 import { isTuiAgent } from '../../../../../shared/agent-launch/catalog/tui-agent-config'
 import { LOCAL_EXECUTION_HOST_ID } from '../../../../../shared/execution-host/execution-host'
-import { forgetDesktopCreatedServerTabsOf } from '@/store/workspace-layout/frames/desktop-created-server-tabs'
+import { forgetProvisionalChatTabs } from '@/store/workspace-layout/frames/provisional-chat-tabs'
 import {
   replaceRecordEntries,
   replaceTabBuckets
@@ -58,7 +59,12 @@ export function createTabsCloseActions(
       const retireEditor = opts?.editorRetirementHandled
         ? () => {}
         : editorTabRetirement(set, get, state, tab)
-      forgetDesktopCreatedServerTabsOf(worktreeId, tab.executionHostId, tab.id)
+      if (tab.contentType === 'agent-session') {
+        forgetProvisionalChatTabs(worktreeId, tab.executionHostId, tab.id)
+      } else {
+        forgetDesktopCreatedServerTab(tab.id)
+        forgetDesktopCreatedServerTab(tab.entityId)
+      }
       const group = findGroupForTab(state.groupsByWorktree, worktreeId, tab.groupId)
       // Why: a tab whose group record vanished must still close; its order is the worktree's tabs.
       const groupOrder =

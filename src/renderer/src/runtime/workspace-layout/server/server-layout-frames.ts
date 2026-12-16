@@ -2,7 +2,6 @@
 // layout.remoteClient.v1 servers fan out from desktop main's single upstream stream, consume terminalHandle directly,
 // scope layout.reportView by windowKey, and keep cached layouts read-only across transient disconnects without handBack().
 
-import { isWorkspaceOwnedByThisWindow } from '@/lib/workspace/ownership/window-ownership-client'
 import { useAppStore } from '@/store/index'
 import type { AppState } from '@/store/types'
 import { lastVerifiedRuntimeStatus } from '../../../../../shared/remote-runtime/host-status/runtime-host-status'
@@ -24,7 +23,12 @@ import {
   subscribeStoreWithStatuses,
   type RuntimeStatuses
 } from '@/store/slices/runtime-status/views/runtime-status-subscriptions'
-import * as tabs from '@/store/workspace-layout/frames/desktop-created-server-tabs'
+import {
+  DESKTOP_CREATED_SERVER_TAB_HOLDS,
+  forgetPublishedServerTabs,
+  pruneDesktopCreatedServerTabs
+} from '@/store/workspace-layout/frames/desktop-created-server-tabs'
+import * as tabs from '@/store/workspace-layout/frames/provisional-chat-tabs'
 import { serverHeldPanes, showServerLayoutHeldPanes } from './server-held-panes'
 import { onServerControlConnected } from './server-layout-view-report'
 import { openWorkspaceLayoutFrameSync } from '../frames/workspace-layout-frame-sync'
@@ -74,7 +78,7 @@ function openServerFrames(
       }
       if (serverRemoved && !translator.serverLayout(key)) {
         const host = toRuntimeExecutionHostId(environmentId)
-        tabs.forgetDesktopCreatedServerTabsOf(key, host)
+        tabs.forgetProvisionalChatTabs(key, host)
       } else {
         returned.push(key)
       }
@@ -93,26 +97,25 @@ function openServerFrames(
     })
   /** Per connection: a workspace a refusal kept on the mirror tries again on the next one. */
   let handover = startHandover()
-  const reconcileTabs = (key: string, admitting: boolean): void => {
-    const layout = translator.serverLayout(key)
-    if (!layout) {
-      return
-    }
-    const listed = new Set(layout.tabs.flatMap((tab) => [tab.id, tab.entityId]))
-    tabs.reconcileDesktopCreatedServerTabs(store.getState(), environmentId, key, listed, admitting)
-  }
   /** Gates the workspaces the stream holds that are this server's; returns the ones newly gated. */
   const regate = (serverRemoved = false, changed?: ReadonlySet<string>): string[] => {
+    const published = translator.keys()
     const keys = new Set(
-      translator.keys().filter((key) => owns(key) && (gated.has(key) || handover.admits(key)))
+      published.filter((key) => owns(key) && (gated.has(key) || handover.admits(key)))
     )
     const added = [...keys].filter((key) => !gated.has(key))
-    for (const key of keys) {
-      const admitting = !gated.has(key) || (changed?.has(key) === true && !serverRemoved)
-      if (!admitting && !changed?.has(key)) {
-        continue
+    for (const key of changed ? published : added) {
+      const ids = (translator.serverLayout(key)?.tabs ?? []).flatMap((tab) => [
+        tab.id,
+        tab.entityId
+      ])
+      if (changed) {
+        forgetPublishedServerTabs(key, ids)
       }
-      reconcileTabs(key, admitting)
+      if (keys.has(key) && (!gated.has(key) || changed?.has(key))) {
+        const admitting = !gated.has(key) || !serverRemoved
+        tabs.reconcileProvisionalChatTabs(store.getState(), environmentId, key, ids, admitting)
+      }
     }
     if (added.length > 0 || keys.size !== gated.size) {
       gate(keys, serverRemoved)
@@ -187,8 +190,11 @@ function openServerFrames(
       const ours = draws(state)
       return (key) => gated.has(key) && ours(key)
     },
-    heldTabs: tabs.desktopCreatedServerTabHolds(environmentId, store.getState, (key) =>
-      gated.has(key)
+    heldTabs: tabs.provisionalChatHolds(
+      environmentId,
+      store.getState,
+      (key) => gated.has(key),
+      DESKTOP_CREATED_SERVER_TAB_HOLDS
     ),
     translate: (frame) => {
       const translated = translator.translate(frame)
@@ -219,8 +225,8 @@ function openServerFrames(
     }
   })
   /** Gates, then draws, workspaces that may gate only now. */
-  function admitNew(transferred?: ReadonlySet<string>): void {
-    const added = live ? regate(false, transferred) : []
+  function admitNew(): void {
+    const added = live ? regate() : []
     showHeld()
     if (added.length > 0) {
       // The mirror may have drawn them meanwhile.
@@ -245,8 +251,8 @@ function openServerFrames(
     routing = next
     admitNew()
   })
-  const stopOwnershipWatch = watchPairedServerOwnershipChanges(environmentId, (transferred) => {
-    admitNew(transferred)
+  const stopOwnershipWatch = watchPairedServerOwnershipChanges(environmentId, () => {
+    admitNew()
     reportCurrent()
   })
   // Layout intents for a workspace these frames draw go to this server's main (H5c).
@@ -257,14 +263,6 @@ function openServerFrames(
           worktreeId,
           translator,
           redraw: () => sync.redraw([worktreeId]),
-          reconcileHydratedTabs: () => {
-            if (
-              owns(worktreeId) &&
-              isWorkspaceOwnedByThisWindow(worktreeId, toRuntimeExecutionHostId(environmentId))
-            ) {
-              reconcileTabs(worktreeId, true)
-            }
-          },
           capabilities: serverCapabilities()
         })
       : null
@@ -298,6 +296,8 @@ function openServerFrames(
 /** Opens one stream per reachable server advertising the capability; reopens on a new runtime or
  *  pairing, and closes when the server is removed or stops advertising it. */
 export function installServerLayoutFrames(store: FramesStore): () => void {
+  // Before any frame: a held tab the restored session no longer has must not come back.
+  pruneDesktopCreatedServerTabs(store.getState())
   const streams = createServerStreamReconciler(
     () => runtimeStatusSubscriptionsFor(store).readStatuses(),
     (environmentId, inherited, onRefused) =>

@@ -3,18 +3,25 @@
 import { isFrameDrawnServerWorkspace } from '@/runtime/web-session-tabs-sync/frame-drawn/frame-drawn-server-workspace-set'
 import { useAppStore } from '@/store/index'
 import { mirroredRuntimeEnvironmentIdForWorkspace } from '@/runtime/web-session-tabs-sync/workspace-selection/mirrored-workspace-owner'
-import { desktopCreatedServerTabHolds } from './desktop-created-server-tabs'
+import { desktopCreatedServerTabEnvironments } from './desktop-created-server-tabs'
+import { drawnChat, provisionalChatHolds } from './provisional-chat-tabs'
 
 /** By tab-bar or entity id. Such a tab moves only within the server's groups: it never splits off. */
 export function isDesktopCreatedTabInFrameDrawnServerWorkspace(
   workspace: string,
   id: string
 ): boolean {
-  const env = mirroredRuntimeEnvironmentIdForWorkspace(useAppStore.getState(), workspace)
+  const state = useAppStore.getState()
+  if (!drawnChat(state, workspace, id)) {
+    return desktopCreatedServerTabEnvironments(workspace, id).some((environmentId) =>
+      isFrameDrawnServerWorkspace(environmentId, workspace)
+    )
+  }
+  const env = mirroredRuntimeEnvironmentIdForWorkspace(state, workspace)
   return (
     !!env &&
     isFrameDrawnServerWorkspace(env, workspace) &&
-    !!desktopCreatedServerTabHolds(env, useAppStore.getState).keepsInMainGroups?.(workspace, id)
+    !!provisionalChatHolds(env, useAppStore.getState).keepsInMainGroups?.(workspace, id)
   )
 }
 
