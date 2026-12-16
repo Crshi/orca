@@ -1,5 +1,4 @@
-import { mirrorBrowserCreateKey } from '@/runtime/workspace-layout/server/server-layout-apply-routes'
-import { isDrawnTabHeld } from '@/runtime/workspace-layout/intents/layout-owner-drawn-tab-holds'
+import { mirrorBrowserPending } from '@/runtime/workspace-layout/server/server-layout-apply-routes'
 import { redactBrowserMetadata } from '../../../../../shared/browser/browser-metadata-redaction'
 import {
   browserInitializationPresentation,
@@ -198,7 +197,7 @@ export function buildMirroredBrowserTabs(
       tab.browserWorkspaceId
     )
     if (!existing) {
-      if (isDrawnTabHeld(key, mirrorBrowserCreateKey(environmentId, tab.browserPageId))) {
+      if (mirrorBrowserPending(environmentId, key, tab.browserPageId)) {
         return []
       }
       namesTabOfAnotherHost ??= createAnotherHostBrowserTabMatcher(state, key, environmentId)

@@ -1,3 +1,7 @@
+import { structuredAgentSessionTabId } from '../../../../../../shared/agent-session/view/chat-pane-address'
+import { useAppStore } from '@/store/index'
+import { holdFrameDrawnProvisionalChatTab } from '@/store/workspace-layout/frames/frame-drawn-chat-tab-placement'
+import { mainLayoutFrameSender } from '../../testing/main-loaded-layout-frames.test-fixture'
 import * as inventory from '../../../web-session-tabs-sync/inventory/web-runtime-session-snapshot'
 import { createWebRuntimeSessionBrowserTabOnHost } from '../../../browser/creation/web-runtime-browser-creation'
 import {
@@ -12,12 +16,19 @@ import {
   type StructuredLaunchState
 } from '@/lib/agent-session/launch/structured-agent-session-launch-state-store'
 import { restoreStructuredAgentSessionLaunchIntent } from '@/lib/agent-session/launch/structured-agent-session-launch-intent'
-import type { PublishedTab } from '../../../../../../shared/workspace-layout/published-layout/workspace-layout-published'
+import type {
+  PublishedTab,
+  PublishedWorkspaceLayout
+} from '../../../../../../shared/workspace-layout/published-layout/workspace-layout-published'
 import {
   WT,
   ENV,
   NOW,
-  type TestStore,
+  type createServerHarness,
+  type createFakeLayoutStreams,
+  CAPABLE,
+  senderSnapshot,
+  settle,
   serverLayout,
   runtimeStatusEntry,
   mirrorSnapshot,
@@ -54,7 +65,11 @@ export function pendingChatLaunch(sessionId: string) {
   return state
 }
 
-export function mirrorBrowserRequests(store: TestStore, setup: PublishedTab) {
+export function mirrorBrowserRequests(
+  run: ReturnType<typeof startProvisionalFrames>,
+  setup: PublishedTab
+) {
+  const { store } = run
   const status = runtimeStatusEntry('runtime-1', true).status!
   store.setState({
     runtimeStatusByEnvironmentId: new Map([
@@ -132,5 +147,59 @@ export function mirrorBrowserRequests(store: TestStore, setup: PublishedTab) {
     ]),
     browserTabs: [{ id, pageIds: [id], sessionProfileId: null }]
   })
-  return { requests, cleanup, closed, open, mirror, layout }
+  return { ...run, requests, cleanup, closed, open, mirror, layout }
 }
+
+export function startProvisionalFrames(
+  harness: ReturnType<typeof createServerHarness>,
+  streams: ReturnType<typeof createFakeLayoutStreams>,
+  c: PublishedTab,
+  install = true
+) {
+  const host = toRuntimeExecutionHostId(ENV)
+  const store = harness.mirroredStore()
+  vi.spyOn(useAppStore, 'getState').mockImplementation(store.getState)
+  store.setState({ activeWorktreeId: WT, activeWorkspaceExecutionHostId: host })
+  harness.setServers(store, [CAPABLE])
+  if (install) {
+    harness.install(store)
+  }
+  const sender = mainLayoutFrameSender()
+  const send = (frame: ReturnType<typeof sender.records>) =>
+    streams.send(streams.openTo(ENV), frame)
+  const snapshot = (layout?: PublishedWorkspaceLayout) =>
+    send(senderSnapshot(sender, layout ? { [WT]: layout } : {}, 1))
+  const publish = async (...tabs: PublishedTab[]) => {
+    send(sender.records(WT, serverLayout(tabs)))
+    await settle()
+  }
+  const draw = (tab = c) => {
+    store.getState().createUnifiedTab(WT, 'agent-session', {
+      id: tab.id,
+      entityId: tab.entityId,
+      executionHostId: host,
+      agentSessionAgent: 'claude',
+      label: 'Chat'
+    })
+    holdFrameDrawnProvisionalChatTab({ kind: 'environment', environmentId: ENV }, WT, tab.id)
+    store.getState().setActiveTabType('agent-session', WT)
+  }
+  const order = () => store.getState().groupsByWorktree[WT]?.flatMap((g) => g.tabOrder) ?? []
+  const selected = () =>
+    store
+      .getState()
+      .groupsByWorktree[WT]?.find((g) => g.id === store.getState().activeGroupIdByWorktree[WT])
+      ?.activeTabId
+  return { store, snapshot, publish, draw, order, selected, send, sender }
+}
+
+export const chat = (sessionId = 'C'): PublishedTab => ({
+  id: structuredAgentSessionTabId(sessionId),
+  entityId: sessionId,
+  kind: 'agent-session',
+  agentSessionAgent: 'claude',
+  executionHostId: 'local',
+  createdAt: NOW,
+  customTitle: null,
+  color: null
+})

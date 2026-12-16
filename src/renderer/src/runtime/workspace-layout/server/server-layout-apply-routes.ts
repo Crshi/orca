@@ -29,8 +29,61 @@ export const LOCAL_LAYOUT_APPLY_ORIGIN: LayoutApplyOrigin = { framesKey: 'local'
 
 type RouteProvider = (worktreeId: string) => ServerLayoutApplyRoute | null
 
-export function mirrorBrowserCreateKey(environmentId: string, pageId = ''): string {
-  return `\0mirror-browser\0${environmentId}\0${pageId}`
+const creating = new Map<string, Map<string, () => boolean>>()
+const onSettled = new Map<string, (key: string) => void>()
+const closed = new Map<string, Set<string>>()
+
+export function beginMirrorBrowserCreate(
+  env: string,
+  workspace: string,
+  page: string,
+  staged: () => boolean = () => true
+) {
+  if (!providers.has(env)) {
+    return
+  }
+  const key = `${env}\0${workspace}`
+  const pages = creating.get(key) ?? new Map<string, () => boolean>()
+  pages.set(page, staged)
+  creating.set(key, pages)
+  return () => {
+    if (pages.delete(page) && !pages.size) {
+      creating.delete(key)
+      onSettled.get(env)?.(workspace)
+    }
+  }
+}
+
+export function mirrorBrowserPending(env: string, workspace: string, page?: string) {
+  const pages = creating.get(`${env}\0${workspace}`)
+  return page ? !!pages?.get(page)?.() || closedMirrorPage(env, workspace, page) : !!pages
+}
+
+export function noteClosedMirrorPage(env: string, workspace: string, id: string) {
+  const key = `${env}\0${workspace}`
+  const ids = closed.get(key) ?? new Set<string>()
+  ids.add(id)
+  closed.set(key, ids)
+}
+
+export function closedMirrorPage(env: string, workspace: string, id: string) {
+  return !!closed.get(`${env}\0${workspace}`)?.has(id)
+}
+
+export function reconcileClosedMirrorPages(env: string, workspace: string, listed?: Set<string>) {
+  const key = `${env}\0${workspace}`
+  const ids = closed.get(key)
+  if (!ids) {
+    return
+  }
+  for (const id of ids) {
+    if (!listed?.has(id)) {
+      ids.delete(id)
+    }
+  }
+  if (!ids.size) {
+    closed.delete(key)
+  }
 }
 
 const providers = new Map<string, RouteProvider>()
@@ -41,12 +94,17 @@ export function hasServerLayoutStream(environmentId: string): boolean {
 
 export function provideServerLayoutApplyRoutes(
   environmentId: string,
-  provider: RouteProvider
+  provider: RouteProvider,
+  settled?: (key: string) => void
 ): () => void {
   providers.set(environmentId, provider)
+  if (settled) {
+    onSettled.set(environmentId, settled)
+  }
   return () => {
     if (providers.get(environmentId) === provider) {
       providers.delete(environmentId)
+      onSettled.delete(environmentId)
     }
   }
 }

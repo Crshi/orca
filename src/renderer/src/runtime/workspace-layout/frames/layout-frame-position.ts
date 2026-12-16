@@ -8,6 +8,7 @@ type Waiter = {
   timeoutMs?: number
   timer?: ReturnType<typeof setTimeout>
   resynced?: boolean
+  resyncOnStall?: boolean
 }
 
 /** Bounded no-progress wait before resyncing a stalled local layout stream. */
@@ -106,8 +107,15 @@ function onWaiterStall(entry: StreamPosition, waiter: Waiter): void {
   if (!entry.waiters.includes(waiter)) {
     return
   }
+  if (waiter.resyncOnStall === false) {
+    release(entry, (candidate) => candidate === waiter)
+    return
+  }
   if (entry.resync && !waiter.resynced) {
     for (const pending of entry.waiters) {
+      if (pending.resyncOnStall === false) {
+        continue
+      }
       pending.resynced = true
       armWaiterTimer(entry, pending)
     }
@@ -214,7 +222,8 @@ export function afterLayoutFrame(
   key: string = LOCAL_LAYOUT_STREAM,
   timeoutMs: number | undefined = key === LOCAL_LAYOUT_STREAM
     ? LOCAL_LAYOUT_FRAME_WAIT_TIMEOUT_MS
-    : REMOTE_LAYOUT_FRAME_WAIT_TIMEOUT_MS
+    : REMOTE_LAYOUT_FRAME_WAIT_TIMEOUT_MS,
+  resyncOnStall = true
 ): void {
   const entry = streams.get(key)
   if (
@@ -225,7 +234,7 @@ export function afterLayoutFrame(
     run()
     return
   }
-  const waiter: Waiter = { seq, run, timeoutMs }
+  const waiter: Waiter = { seq, run, timeoutMs, resyncOnStall }
   entry.waiters.push(waiter)
   armWaiterTimer(entry, waiter)
 }

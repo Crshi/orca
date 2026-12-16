@@ -25,14 +25,16 @@ import {
 } from '@/store/slices/runtime-status/views/runtime-status-subscriptions'
 import {
   desktopCreatedServerTabHolds,
+  forgetDesktopCreatedServerTabsOf,
   reconcileDesktopCreatedServerTabs
 } from '@/store/workspace-layout/frames/desktop-created-server-tabs'
 import { serverHeldPanes, showServerLayoutHeldPanes } from './server-held-panes'
 import { onServerControlConnected } from './server-layout-view-report'
 import { openWorkspaceLayoutFrameSync } from '../frames/workspace-layout-frame-sync'
-import { isDrawnTabHeld, onDrawnTabsRedraw } from '../intents/layout-owner-drawn-tab-holds'
+import { toRuntimeExecutionHostId } from '../../../../../shared/execution-host/execution-host'
 import {
-  mirrorBrowserCreateKey,
+  mirrorBrowserPending,
+  reconcileClosedMirrorPages,
   provideServerLayoutApplyRoutes
 } from './server-layout-apply-routes'
 import { createPureClientFreezeController } from './pure-client-desktop-overlay-sync'
@@ -40,6 +42,7 @@ import { createServerEditorHandover } from './server-layout-editor-handover'
 import { mirroredRuntimeEnvironmentIdForWorkspace } from '../../web-session-tabs-sync/workspace-selection/mirrored-workspace-owner'
 import {
   isFrameDrawnServerWorkspace,
+  addFrameDrawnServerWorkspace,
   setFrameDrawnServerWorkspaces,
   setPureClientServerEnvironment
 } from '../../web-session-tabs-sync/frame-drawn/frame-drawn-server-workspace-set'
@@ -48,11 +51,6 @@ type FramesStore = {
   getState: () => AppState
   setState: (patch: Partial<AppState>) => void
   subscribe: (listener: (state: AppState, previous: AppState) => void) => () => void
-}
-
-/** Every workspace this window mirrors from this server, visited or not: its frames are the only source of its tabs. */
-function serverDraws(environmentId: string): (state: AppState) => (key: string) => boolean {
-  return (state) => (key) => mirroredRuntimeEnvironmentIdForWorkspace(state, key) === environmentId
 }
 
 function openServerFrames(
@@ -65,19 +63,27 @@ function openServerFrames(
   const translator = createServerLayoutFrameTranslator(environmentId)
   const owns = (key: string): boolean =>
     mirroredRuntimeEnvironmentIdForWorkspace(store.getState(), key) === environmentId
-  let gated = inherited
+  let gated = new Set(inherited)
   /** From the stream's snapshot until it stops: only then do its frames draw. */
   let live = false
   const pureFreeze = createPureClientFreezeController(environmentId, () => store.getState())
   /** Gates `keys`; a workspace leaving the gate that is still this server's returns to the mirror.
    *  `serverRemoved`: a live stream's frame took unlisted ones away, so they have nothing to return. */
-  const gate = (keys: ReadonlySet<string>, serverRemoved = false, releasePure = false): void => {
-    const listed = serverRemoved ? new Set(translator.keys()) : null
-    const returned = [...gated].filter((k) => !keys.has(k) && owns(k) && (!listed || listed.has(k)))
+  const gate = (keys: Set<string>, serverRemoved = false, releasePure = false): void => {
+    const returned = [...gated].filter((k) => !keys.has(k) && owns(k))
+    for (const key of returned) {
+      if (serverRemoved && !translator.serverLayout(key)) {
+        forgetDesktopCreatedServerTabsOf(key, toRuntimeExecutionHostId(environmentId))
+        reconcileClosedMirrorPages(environmentId, key)
+      }
+    }
     gated = keys
     setFrameDrawnServerWorkspaces(environmentId, keys)
     syncPureClientMirrorGate(environmentId, !releasePure && (live || serverRemoved))
-    resyncReturnedServerWorkspaces(environmentId, returned)
+    resyncReturnedServerWorkspaces(
+      environmentId,
+      returned.filter((k) => !serverRemoved || translator.serverLayout(k))
+    )
   }
   const startHandover = () =>
     createServerEditorHandover({
@@ -88,8 +94,13 @@ function openServerFrames(
     })
   /** Per connection: a workspace a refusal kept on the mirror tries again on the next one. */
   let handover = startHandover()
-  const waiting = (key: string) => isDrawnTabHeld(key, mirrorBrowserCreateKey(environmentId))
-  const admits = (key: string) => !waiting(key) && handover.admits(key)
+  const admits = (key: string) => !mirrorBrowserPending(environmentId, key) && handover.admits(key)
+  const reconcile = (key: string, admitting: boolean) => {
+    const tabs = translator.serverLayout(key)?.tabs ?? []
+    const listed = new Set(tabs.flatMap((tab) => [tab.id, tab.entityId]))
+    reconcileClosedMirrorPages(environmentId, key, listed)
+    reconcileDesktopCreatedServerTabs(store.getState(), environmentId, key, listed, admitting)
+  }
   /** Gates the workspaces the stream holds that are this server's; returns the ones newly gated. */
   const regate = (serverRemoved = false, changed?: ReadonlySet<string>): string[] => {
     const keys = new Set(
@@ -101,9 +112,7 @@ function openServerFrames(
       if (!admitting && !changed?.has(key)) {
         continue
       }
-      const tabs = translator.serverLayout(key)?.tabs ?? []
-      const listed = new Set(tabs.flatMap((tab) => [tab.id, tab.entityId]))
-      reconcileDesktopCreatedServerTabs(store.getState(), environmentId, key, listed, admitting)
+      reconcile(key, admitting)
     }
     if (added.length > 0 || keys.size !== gated.size) {
       gate(keys, serverRemoved)
@@ -138,7 +147,6 @@ function openServerFrames(
     releaseShown()
     showHeld()
   }
-  const draws = serverDraws(environmentId)
   const viewReport = createPairedServerViewReport(environmentId, translator)
   /** The server may hold none of this window's reports: a new stream or control socket. */
   const reportCurrent = (): void => {
@@ -174,11 +182,8 @@ function openServerFrames(
     subscribeParams: { environmentId },
     owns: () => owns,
     // Only gated workspaces: a handed-back one is the mirror's, whatever the frozen frames still hold.
-    draws: (state) => {
-      const ours = draws(state)
-      return (key) => gated.has(key) && ours(key)
-    },
-    heldTabs: desktopCreatedServerTabHolds(environmentId, () => store.getState()),
+    draws: () => (key) => gated.has(key) && owns(key),
+    heldTabs: desktopCreatedServerTabHolds(environmentId, store.getState, (key) => gated.has(key)),
     translate: (frame) => {
       const translated = translator.translate(frame)
       // Before the frame shows: the mirror must not write a workspace the frames now draw. Read
@@ -234,26 +239,33 @@ function openServerFrames(
     routing = next
     admitNew()
   })
-  const stopBrowserWait = onDrawnTabsRedraw((keys) => {
-    if (keys.some((key) => !gated.has(key) && translator.serverLayout(key) && !waiting(key))) {
-      admitNew()
+  const admitBrowser = (key: string) => {
+    if (!live || gated.has(key) || !translator.serverLayout(key) || !owns(key) || !admits(key)) {
+      return
     }
-  })
+    reconcile(key, true)
+    gated.add(key)
+    addFrameDrawnServerWorkspace(environmentId, key)
+    sync.redraw([key])
+  }
   const stopOwnershipWatch = watchPairedServerOwnershipChanges(environmentId, () => {
     admitNew()
     reportCurrent()
   })
   // Layout intents for a workspace these frames draw go to this server's main (H5c).
-  const stopRoutes = provideServerLayoutApplyRoutes(environmentId, (worktreeId) =>
-    live && gated.has(worktreeId)
-      ? createServerLayoutApplyRoute({
-          environmentId,
-          worktreeId,
-          translator,
-          redraw: () => sync.redraw([worktreeId]),
-          capabilities: serverCapabilities()
-        })
-      : null
+  const stopRoutes = provideServerLayoutApplyRoutes(
+    environmentId,
+    (worktreeId) =>
+      live && gated.has(worktreeId)
+        ? createServerLayoutApplyRoute({
+            environmentId,
+            worktreeId,
+            translator,
+            redraw: () => sync.redraw([worktreeId]),
+            capabilities: serverCapabilities()
+          })
+        : null,
+    admitBrowser
   )
   releaseShown = sync.release
   sync.start()
@@ -264,7 +276,6 @@ function openServerFrames(
       pureFreeze.close(returnWorkspaces)
       handover.close()
       stopRoutes()
-      stopBrowserWait()
       stopOwnershipWatch()
       stopRouting()
       stopControlWatch()

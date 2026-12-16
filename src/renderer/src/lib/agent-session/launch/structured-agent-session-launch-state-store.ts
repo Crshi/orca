@@ -1,6 +1,9 @@
 import { useAppStore } from '@/store/index'
-import { structuredAgentSessionTabId } from '../../../../../shared/agent-session/view/structured-agent-session-projection'
-import { forgetDesktopCreatedServerTabsOf } from '@/store/workspace-layout/frames/desktop-created-server-tabs'
+import { structuredLaunchSlotTabId } from './structured-agent-session-launch-slot'
+import {
+  drawnServerTab,
+  forgetDesktopCreatedServerTabsOf
+} from '@/store/workspace-layout/frames/desktop-created-server-tabs'
 import { holdFrameDrawnProvisionalChatTab } from '@/store/workspace-layout/frames/frame-drawn-chat-tab-placement'
 import { launchStateLifecycle } from './structured-agent-session-launch-lifecycle'
 import type { StructuredLaunchFailure } from './structured-agent-session-launch-failure'
@@ -53,21 +56,27 @@ export function clearStructuredLaunchStateStoreForTests(): void {
 
 export function notifyStructuredLaunchListeners(sessionIds?: string | readonly string[]): void {
   function* changes(): Generator<readonly [string, StructuredAgentLaunchPersistedRecord | null]> {
-    for (const state of structuredLaunchesBySessionId.values()) {
+    const ids =
+      typeof sessionIds === 'string' ? [sessionIds] : (sessionIds ?? structuredLaunchSessionIds())
+    for (const key of ids) {
+      const state = structuredLaunchesBySessionId.get(key)
+      if (!state) {
+        continue
+      }
       const { target, worktreeId, sessionId, executionHostId, params } = state.intent
       const record = structuredLaunchRecord(state)
-      if (target.kind === 'environment') {
-        const id = params.tabId ?? structuredAgentSessionTabId(sessionId)
+      const previous = readStructuredAgentLaunchRecord(sessionId)?.lifecycle
+      if (target.kind === 'environment' && previous !== record?.lifecycle) {
+        const id = structuredLaunchSlotTabId(sessionId, params.tabId)
         if (record?.lifecycle === 'failed' || state.cancelled) {
           forgetDesktopCreatedServerTabsOf(worktreeId, executionHostId, id)
         } else if (
           record?.lifecycle === 'pending' &&
           state.callers.attempt.kind === 'retry' &&
-          readStructuredAgentLaunchRecord(sessionId)?.lifecycle === 'failed'
+          previous === 'failed'
         ) {
-          const rows = useAppStore.getState().unifiedTabsByWorktree[worktreeId]
-          const row = rows?.find((tab) => tab.id === id && tab.entityId === sessionId)
-          if (row?.executionHostId === executionHostId) {
+          const row = drawnServerTab(useAppStore.getState(), worktreeId, id)
+          if (row?.executionHostId === executionHostId && row.entityId === sessionId) {
             holdFrameDrawnProvisionalChatTab(target, worktreeId, id)
           }
         }

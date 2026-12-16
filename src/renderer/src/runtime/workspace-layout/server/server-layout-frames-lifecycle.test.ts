@@ -1,8 +1,6 @@
-import { useAppStore } from '@/store/index'
-import { structuredAgentSessionTabId } from '../../../../../shared/agent-session/view/chat-pane-address'
-import { holdFrameDrawnProvisionalChatTab } from '@/store/workspace-layout/frames/frame-drawn-chat-tab-placement'
+import { beginLayoutFramePositions, endLayoutFramePositions } from '../frames/layout-frame-position'
 import {
-  desktopCreatedServerTabEnvironments,
+  hasDesktopCreatedServerTab,
   desktopCreatedServerTabHolds,
   forgetDesktopCreatedServerTabsOf,
   noteDesktopCreatedServerTab
@@ -40,7 +38,9 @@ import { layoutFrameSourceHolds } from '../frames/layout-frame-source-holds'
 import { createTestStore } from '../../../store/testing/app-store-test-fixture'
 import { mainLayoutFrameSender } from '../testing/main-loaded-layout-frames.test-fixture'
 import {
+  chat,
   pendingChatLaunch,
+  startProvisionalFrames,
   mirrorBrowserRequests
 } from './testing/server-layout-provisional-tabs.test-fixture'
 import {
@@ -586,63 +586,48 @@ describe('paired server layout frames lifecycle (C3/C4 edge cases)', () => {
     const host = toRuntimeExecutionHostId(ENV)
     const setup = serverTerminalTab('setup', LEAF_ID, 'setup-pty')
     const setupId = toWebTerminalSurfaceTabId('setup')
-    const chat = (sessionId = 'C'): PublishedTab => ({
-      id: structuredAgentSessionTabId(sessionId),
-      entityId: sessionId,
-      kind: 'agent-session',
-      agentSessionAgent: 'claude',
-      executionHostId: 'local',
-      createdAt: NOW,
-      customTitle: null,
-      color: null
-    })
     const c = chat()
-    const pending = (id = c.id) => desktopCreatedServerTabEnvironments(WT, id)
-    function start(install = true) {
-      const store = harness.mirroredStore()
-      vi.spyOn(useAppStore, 'getState').mockImplementation(store.getState)
-      store.setState({ activeWorktreeId: WT, activeWorkspaceExecutionHostId: host })
-      harness.setServers(store, [CAPABLE])
-      if (install) {
-        harness.install(store)
-      }
-      const sender = mainLayoutFrameSender()
-      const send = (frame: ReturnType<typeof sender.records>) =>
-        mocks.streams!.send(mocks.streams!.openTo(ENV), frame)
-      const snapshot = (layout?: PublishedWorkspaceLayout) =>
-        send(senderSnapshot(sender, layout ? { [WT]: layout } : {}, 1))
-      const publish = async (...tabs: PublishedTab[]) => {
-        send(sender.records(WT, serverLayout(tabs)))
-        await settle()
-      }
-      const draw = (tab = c) => {
-        store.getState().createUnifiedTab(WT, 'agent-session', {
-          id: tab.id,
-          entityId: tab.entityId,
-          executionHostId: host,
-          agentSessionAgent: 'claude',
-          label: 'Chat'
-        })
-        holdFrameDrawnProvisionalChatTab({ kind: 'environment', environmentId: ENV }, WT, tab.id)
-        store.getState().setActiveTabType('agent-session', WT)
-      }
-      const order = () => store.getState().groupsByWorktree[WT]?.flatMap((g) => g.tabOrder) ?? []
-      const selected = () =>
-        store
-          .getState()
-          .groupsByWorktree[WT]?.find((g) => g.id === store.getState().activeGroupIdByWorktree[WT])
-          ?.activeTabId
-      return { store, snapshot, publish, draw, order, selected, send, sender }
-    }
-
+    const pending = (id = c.id) =>
+      [ENV, 'other'].filter((env) => hasDesktopCreatedServerTab(env, WT, id))
+    const start = (install = true) => startProvisionalFrames(harness, mocks.streams!, c, install)
     afterEach(() => {
       forgetDesktopCreatedServerTabsOf(WT, host)
       forgetDesktopCreatedServerTabsOf(WT, toRuntimeExecutionHostId('other'))
       clearStructuredLaunchStateStoreForTests()
       resetStructuredAgentLaunchPersistenceForTests()
       forgetUnlistedCreatedChat(WT, c.entityId)
+      vi.useRealTimers()
       vi.restoreAllMocks()
     })
+
+    it.each(['removed', 'handback'])(
+      'clears provisional and Retry rows only on removal (%s)',
+      async (mode) => {
+        const { store, draw, snapshot, order, send } = start()
+        const failure = pendingChatLaunch('D')
+        draw(chat('D'))
+        failure.callers.outcome = 'failed'
+        notifyStructuredLaunchListeners('D')
+        draw()
+        snapshot(serverLayout([setup]))
+        await settle()
+        expect(order()).toContain(chat('D').id)
+        if (mode === 'removed') {
+          send({ type: 'removed', key: WT })
+        } else {
+          harness.setServers(store, [{ ...CAPABLE, pairingRevision: 2 }])
+          snapshot()
+        }
+        await settle()
+        expect(pending()).toEqual(mode === 'removed' ? [] : [ENV])
+        if (mode === 'removed') {
+          expect(store.getState().unifiedTabsByWorktree[WT] ?? []).toEqual([])
+          expect(store.getState().groupsByWorktree[WT] ?? []).toEqual([])
+        } else {
+          expect(order()).toContain(c.id)
+        }
+      }
+    )
 
     it('keeps the selected chat in every commit from an empty stream through publication', async () => {
       const { store, snapshot, publish, draw, order, selected } = start()
@@ -802,10 +787,7 @@ describe('paired server layout frames lifecycle (C3/C4 edge cases)', () => {
         setWindowOwnershipSnapshot({ claims: [], ownerByWorkspace: {} })
       }
     })
-    function browsers() {
-      const run = start()
-      return { ...run, ...mirrorBrowserRequests(run.store, setup) }
-    }
+    const browsers = () => mirrorBrowserRequests(start(), setup)
     it.each(['mirror first', 'reply first'])(
       'keeps one browser through adoption and publication (%s)',
       async (ordering) => {
@@ -835,56 +817,78 @@ describe('paired server layout frames lifecycle (C3/C4 edge cases)', () => {
       }
     )
 
-    it('waits for overlapping creates and keeps the confirmed page over a stale layout after a refusal', async () => {
-      const { open, requests, mirror, snapshot, order, layout, sender, send } = browsers()
-      const one = open()
-      const two = open()
-      const { id, reply } = requests[0]!
-      snapshot(serverLayout([setup]))
-      mirror(id)
-      reply({ ok: true, result: { browserPageId: id } })
-      expect(await one).toBe(true)
-      expect(isFrameDrawnServerWorkspace(ENV, WT)).toBe(false)
-      requests[1]!.reply({ ok: false, error: { code: 'invalid_argument', message: 'refused' } })
-      expect(await two).toBe(false)
-      await settle()
-      expect(order().sort()).toEqual([setupId, id].sort())
-      expect(pending(id)).toEqual([ENV])
-      send(sender.records(WT, layout(id), 2))
-      await settle()
-      expect(pending(id)).toEqual([])
-    })
+    it.each(['stall', 'end'])(
+      'keeps a confirmed page over a stale layout with overlapping creates (%s)',
+      async (mode) => {
+        const { open, requests, mirror, snapshot, order, layout, sender, send } = browsers()
+        const one = open()
+        const two = open()
+        const { id, reply } = requests[0]!
+        snapshot(serverLayout([setup]))
+        mirror(id)
+        vi.useFakeTimers()
+        const resync = vi.fn()
+        beginLayoutFramePositions(ENV, resync)
+        reply({ ok: true, result: { browserPageId: id, frameSeq: 99 } })
+        await vi.advanceTimersByTimeAsync(0)
+        if (mode === 'end') {
+          endLayoutFramePositions(ENV)
+        } else {
+          await vi.advanceTimersByTimeAsync(5000)
+        }
+        expect(resync).not.toHaveBeenCalled()
+        vi.useRealTimers()
+        expect(await one).toBe(true)
+        expect(isFrameDrawnServerWorkspace(ENV, WT)).toBe(false)
+        requests[1]!.reply({ ok: false, error: { code: 'invalid_argument', message: 'refused' } })
+        expect(await two).toBe(false)
+        await settle()
+        expect(order().sort()).toEqual([setupId, id].sort())
+        expect(pending(id)).toEqual([ENV])
+        send(sender.records(WT, layout(id), 2))
+        await settle()
+        expect(pending(id)).toEqual([])
+      }
+    )
 
-    it('suppresses late mirror adoption after close and waits for the cleanup frame', async () => {
-      const {
-        store,
-        open,
-        requests,
-        mirror,
-        snapshot,
-        order,
-        layout,
-        sender,
-        send,
-        cleanup,
-        closed
-      } = browsers()
-      const result = open()
-      const { id, reply } = requests[0]!
-      snapshot(layout(id))
-      store.getState().closeBrowserTab(id, { reason: 'cleanup' })
-      mirror(id)
-      expect(order()).not.toContain(id)
-      reply({ ok: true, result: { browserPageId: id, frameSeq: 1 } })
-      await settle()
-      expect(closed).toEqual([id])
-      cleanup.resolve({ ok: true, result: { closed: true, frameSeq: 2 } })
-      await settle()
-      expect(isFrameDrawnServerWorkspace(ENV, WT)).toBe(false)
-      send(sender.records(WT, serverLayout([setup]), 2))
-      expect(await result).toBe(false)
-      await settle()
-      expect(order()).toEqual([setupId])
-    })
+    it.each(['delivered', 'omitted', 'stalled'])(
+      'keeps a closed page out of every commit with cleanup sequence %s',
+      async (mode) => {
+        const run = browsers()
+        const result = run.open()
+        const { id, reply } = run.requests[0]!
+        run.snapshot(run.layout(id))
+        run.store.getState().closeBrowserTab(id, { reason: 'cleanup' })
+        const orders: string[][] = []
+        run.store.subscribe(() => orders.push(run.order()))
+        run.mirror(id)
+        reply({ ok: true, result: { browserPageId: id, frameSeq: 1 } })
+        await settle()
+        expect(run.closed).toEqual([id])
+        vi.useFakeTimers()
+        const resync = vi.fn()
+        beginLayoutFramePositions(ENV, resync)
+        run.cleanup.resolve({
+          ok: true,
+          result: { closed: true, frameSeq: mode === 'omitted' ? undefined : 2 }
+        })
+        await vi.advanceTimersByTimeAsync(0)
+        if (mode === 'delivered') {
+          expect(isFrameDrawnServerWorkspace(ENV, WT)).toBe(false)
+          run.send(run.sender.records(WT, serverLayout([setup]), 2))
+        }
+        await vi.advanceTimersByTimeAsync(5000)
+        expect(await result).toBe(false)
+        expect(resync).not.toHaveBeenCalled()
+        vi.useRealTimers()
+        await settle()
+        expect(run.order()).toEqual([setupId])
+        await run.publish(setup)
+        expect(orders.every((order) => !order.includes(id))).toBe(true)
+        run.snapshot(run.layout(id))
+        await settle()
+        expect(run.order()).toContain(id)
+      }
+    )
   })
 })

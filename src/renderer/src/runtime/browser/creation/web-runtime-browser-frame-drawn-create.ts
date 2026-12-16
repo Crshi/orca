@@ -55,6 +55,12 @@ export async function settleFrameDrawnBrowserCreate(
   staged.releaseDrawn?.()
 }
 
-export function waitForLayoutFrame(frameSeq: number | undefined, environmentId: string) {
-  return new Promise<void>((resolve) => afterLayoutFrame(frameSeq, resolve, environmentId))
+export function waitForLayoutFrame(
+  frameSeq: number | undefined,
+  environmentId: string,
+  resyncOnStall = true
+) {
+  return new Promise<void>((resolve) =>
+    afterLayoutFrame(frameSeq, resolve, environmentId, undefined, resyncOnStall)
+  )
 }

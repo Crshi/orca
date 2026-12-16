@@ -1,8 +1,8 @@
 import {
   hasServerLayoutStream,
-  mirrorBrowserCreateKey
+  beginMirrorBrowserCreate,
+  noteClosedMirrorPage
 } from '../../workspace-layout/server/server-layout-apply-routes'
-import { holdDrawnTabs } from '@/runtime/workspace-layout/intents/layout-owner-drawn-tab-holds'
 import { noteDesktopCreatedServerTab } from '@/store/workspace-layout/frames/desktop-created-server-tabs'
 import { translate } from '../../../i18n/i18n'
 import { useAppStore } from '../../../store/index'
@@ -79,8 +79,12 @@ export async function createWebRuntimeSessionBrowserTabOnHost(
       throw new Error('This host does not support browser panes.')
     }
     if (!context.frameDrawn) {
-      const ids = [mirrorBrowserCreateKey(environmentId)]
-      releaseMirror = holdDrawnTabs([{ workspace: args.worktreeId, ids }])
+      releaseMirror = beginMirrorBrowserCreate(
+        environmentId,
+        args.worktreeId,
+        context.provisionalPageId,
+        () => !!stagedPageId
+      )
     }
     stageWebRuntimeBrowserCreation(context)
     stagedPageId = context.staged?.pageId
@@ -142,7 +146,7 @@ export async function createWebRuntimeSessionBrowserTabOnHost(
     )
     context.createdPageId = created.browserPageId
     if (releaseMirror && hasServerLayoutStream(environmentId)) {
-      await waitForLayoutFrame(created.frameSeq, environmentId)
+      await waitForLayoutFrame(created.frameSeq, environmentId, false)
     }
     assertCurrentNavigationRequest(args)
     if (navigateAfterCreate && !args.initialNavigationSignal) {
@@ -261,9 +265,12 @@ export async function createWebRuntimeSessionBrowserTabOnHost(
         if (!closeResult.closed) {
           throw new Error('The paired runtime did not close the unreconciled browser tab.')
         }
-        if (context.frameDrawn || hasServerLayoutStream(environmentId)) {
+        if (releaseMirror) {
+          noteClosedMirrorPage(environmentId, args.worktreeId, failure.cleanupPageId)
+        }
+        if (context.frameDrawn || releaseMirror) {
           // The hold ends after the frame without the tab, so the closed placeholder never redraws.
-          await waitForLayoutFrame(closeResult.frameSeq, environmentId)
+          await waitForLayoutFrame(closeResult.frameSeq, environmentId, context.frameDrawn)
         }
         await refreshWebRuntimeSessionTabsSnapshot(environmentId, args.worktreeId, {
           expectedEnvironmentPairingRevision: context.intentOwner.pairingRevision,

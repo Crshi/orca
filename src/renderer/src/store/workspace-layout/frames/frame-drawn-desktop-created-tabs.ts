@@ -1,15 +1,20 @@
 // Project desktop-created tab exceptions into current server-frame groups; keep this outside the record so store slices need no frame-runtime imports.
 
 import { isFrameDrawnServerWorkspace } from '@/runtime/web-session-tabs-sync/frame-drawn/frame-drawn-server-workspace-set'
-import { desktopCreatedServerTabEnvironments } from './desktop-created-server-tabs'
+import { useAppStore } from '@/store/index'
+import { mirroredRuntimeEnvironmentIdForWorkspace } from '@/runtime/web-session-tabs-sync/workspace-selection/mirrored-workspace-owner'
+import { desktopCreatedServerTabHolds } from './desktop-created-server-tabs'
 
 /** By tab-bar or entity id. Such a tab moves only within the server's groups: it never splits off. */
 export function isDesktopCreatedTabInFrameDrawnServerWorkspace(
   workspace: string,
   id: string
 ): boolean {
-  return desktopCreatedServerTabEnvironments(workspace, id).some((environmentId) =>
-    isFrameDrawnServerWorkspace(environmentId, workspace)
+  const env = mirroredRuntimeEnvironmentIdForWorkspace(useAppStore.getState(), workspace)
+  return (
+    !!env &&
+    isFrameDrawnServerWorkspace(env, workspace) &&
+    !!desktopCreatedServerTabHolds(env, useAppStore.getState).keepsInMainGroups?.(workspace, id)
   )
 }
 

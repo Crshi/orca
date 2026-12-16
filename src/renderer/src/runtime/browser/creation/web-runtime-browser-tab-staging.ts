@@ -1,4 +1,3 @@
-import { mirrorBrowserCreateKey } from '@/runtime/workspace-layout/server/server-layout-apply-routes'
 import { useAppStore } from '../../../store/index'
 import { toRuntimeExecutionHostId } from '../../../../../shared/execution-host/execution-host'
 import { holdDrawnTabs } from '@/runtime/workspace-layout/intents/layout-owner-drawn-tab-holds'
@@ -76,14 +75,12 @@ export function stageWebRuntimeBrowserTab(args: {
       pageId,
       clientHosted: args.clientHosted === true,
       ...(tabId ? { tabId } : {}),
-      ...(args.frameDrawn || args.namedByPage
+      ...(args.frameDrawn
         ? {
             releaseDrawn: holdDrawnTabs([
               {
                 workspace: args.worktreeId,
-                ids: args.frameDrawn
-                  ? stagedTabIds({ workspaceId: workspace.id, tabId })
-                  : [mirrorBrowserCreateKey(args.environmentId, pageId)]
+                ids: stagedTabIds({ workspaceId: workspace.id, tabId })
               }
             ])
           }
