@@ -1,14 +1,8 @@
-import {
-  hasServerLayoutStream,
-  beginMirrorBrowserCreate,
-  noteClosedMirrorPage
-} from '../../workspace-layout/server/server-layout-apply-routes'
-import { noteDesktopCreatedServerTab } from '@/store/workspace-layout/frames/desktop-created-server-tabs'
 import { translate } from '../../../i18n/i18n'
 import { useAppStore } from '../../../store/index'
 import { hasRuntimeRpcErrorCode } from '../../../../../shared/remote-runtime/rpc/runtime-rpc-error-code'
 import { toRuntimeWorktreeSelector } from '../../rpc/targets/runtime-worktree-selector'
-import { hasMaterializedWebRuntimeBrowserPage as hasPage } from './web-runtime-browser-materialization'
+import { hasMaterializedWebRuntimeBrowserPage } from './web-runtime-browser-materialization'
 import { waitForWebRuntimeBrowserPageMaterialization } from './web-runtime-browser-materialization-wait'
 import {
   isStagedWebRuntimeBrowserTabLive,
@@ -69,7 +63,6 @@ export async function createWebRuntimeSessionBrowserTabOnHost(
     return false
   }
   const context = createWebRuntimeBrowserCreationContext(args, environmentId)
-  let releaseMirror: (() => void) | undefined
   let stagedPageId: string | undefined
   let materializedPageId: string | undefined
   try {
@@ -77,14 +70,6 @@ export async function createWebRuntimeSessionBrowserTabOnHost(
     if (context.frameDrawn && !context.hostSupportsKnownPageId) {
       // Frames name the tab by its page, so the host must take this desktop's id.
       throw new Error('This host does not support browser panes.')
-    }
-    if (!context.frameDrawn) {
-      releaseMirror = beginMirrorBrowserCreate(
-        environmentId,
-        args.worktreeId,
-        context.provisionalPageId,
-        () => !!stagedPageId
-      )
     }
     stageWebRuntimeBrowserCreation(context)
     stagedPageId = context.staged?.pageId
@@ -145,9 +130,6 @@ export async function createWebRuntimeSessionBrowserTabOnHost(
       })
     )
     context.createdPageId = created.browserPageId
-    if (releaseMirror && hasServerLayoutStream(environmentId)) {
-      await waitForLayoutFrame(created.frameSeq, environmentId, false)
-    }
     assertCurrentNavigationRequest(args)
     if (navigateAfterCreate && !args.initialNavigationSignal) {
       void navigateCreatedWebRuntimeBrowserTab(context, args, created.browserPageId, stagedPageId)
@@ -189,9 +171,6 @@ export async function createWebRuntimeSessionBrowserTabOnHost(
       (context.staged
         ? resolveStagedWebRuntimeBrowserTabGroupId(context.staged, args.worktreeId)
         : undefined) ?? resolveWebRuntimeBrowserClientTargetGroupId(args)
-    const pageId = created.browserPageId
-    const materializedIn = (group?: string) =>
-      hasPage(useAppStore.getState(), environmentId, args.worktreeId, pageId, group)
     try {
       await refreshWebRuntimeSessionTabsSnapshot(environmentId, args.worktreeId, {
         expectedEnvironmentPairingRevision: context.intentOwner.pairingRevision,
@@ -200,12 +179,26 @@ export async function createWebRuntimeSessionBrowserTabOnHost(
         errorMode: 'throw'
       })
     } catch (error) {
-      if (!materializedIn(resolveExpectedGroupId())) {
+      if (
+        !hasMaterializedWebRuntimeBrowserPage(
+          useAppStore.getState(),
+          environmentId,
+          args.worktreeId,
+          created.browserPageId,
+          resolveExpectedGroupId()
+        )
+      ) {
         throw error
       }
     }
     const expectedGroupId = resolveExpectedGroupId()
-    let materialized = materializedIn(expectedGroupId)
+    let materialized = hasMaterializedWebRuntimeBrowserPage(
+      useAppStore.getState(),
+      environmentId,
+      args.worktreeId,
+      created.browserPageId,
+      expectedGroupId
+    )
     if (!materialized) {
       materialized = await waitForWebRuntimeBrowserPageMaterialization({
         environmentId,
@@ -216,7 +209,12 @@ export async function createWebRuntimeSessionBrowserTabOnHost(
     }
     if (!materialized && expectedGroupId) {
       // Older hosts may create without group targeting; retain the live tab even in the wrong split.
-      materialized = materializedIn()
+      materialized = hasMaterializedWebRuntimeBrowserPage(
+        useAppStore.getState(),
+        environmentId,
+        args.worktreeId,
+        created.browserPageId
+      )
       if (materialized) {
         console.warn(
           '[web-runtime-session] created browser tab landed outside the requested group:',
@@ -233,10 +231,6 @@ export async function createWebRuntimeSessionBrowserTabOnHost(
     // Materialization can see a host-owned row after staged X; recheck staged liveness after the wait or success skips required host cleanup.
     if (stagedClosedByUser()) {
       throw new StagedWebRuntimeBrowserTabCancelledError()
-    }
-    const tabId = context.hostSupportsKnownPageId && context.staged?.tabId
-    if (releaseMirror && tabId && hasServerLayoutStream(environmentId)) {
-      noteDesktopCreatedServerTab(environmentId, args.worktreeId, tabId)
     }
     // Materialized rows belong to the snapshot; later failures must not unwind them as staging.
     if (placement.kind === 'client') {
@@ -265,12 +259,9 @@ export async function createWebRuntimeSessionBrowserTabOnHost(
         if (!closeResult.closed) {
           throw new Error('The paired runtime did not close the unreconciled browser tab.')
         }
-        if (releaseMirror) {
-          noteClosedMirrorPage(environmentId, args.worktreeId, failure.cleanupPageId)
-        }
-        if (context.frameDrawn || releaseMirror) {
+        if (context.frameDrawn) {
           // The hold ends after the frame without the tab, so the closed placeholder never redraws.
-          await waitForLayoutFrame(closeResult.frameSeq, environmentId, context.frameDrawn)
+          await waitForLayoutFrame(closeResult.frameSeq, environmentId)
         }
         await refreshWebRuntimeSessionTabsSnapshot(environmentId, args.worktreeId, {
           expectedEnvironmentPairingRevision: context.intentOwner.pairingRevision,
@@ -278,7 +269,12 @@ export async function createWebRuntimeSessionBrowserTabOnHost(
           errorMode: 'throw'
         })
         if (
-          hasPage(useAppStore.getState(), environmentId, args.worktreeId, failure.cleanupPageId)
+          hasMaterializedWebRuntimeBrowserPage(
+            useAppStore.getState(),
+            environmentId,
+            args.worktreeId,
+            failure.cleanupPageId
+          )
         ) {
           throw new Error('The closed browser tab remained materialized in the client.')
         }
@@ -301,7 +297,6 @@ export async function createWebRuntimeSessionBrowserTabOnHost(
     return finishWebRuntimeBrowserCreationFailure(context, failure, error)
   } finally {
     context.releaseDrawn?.()
-    releaseMirror?.()
   }
   return finishMaterialized(args, materializedPageId)
 }

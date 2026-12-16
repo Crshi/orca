@@ -1,4 +1,3 @@
-import { closedMirrorPage } from '@/runtime/workspace-layout/server/server-layout-apply-routes'
 import { structuredAgentSessionTabId } from '../../../../../shared/agent-session/view/chat-pane-address'
 import { createSimulatorTabStorage } from './simulator-tab-storage'
 import { isTabOwnedByThisWindow } from '@/lib/workspace/ownership/window-ownership-client'
@@ -18,19 +17,27 @@ import type { HeldDrawnTabs } from '@/store/workspace-layout/frames/workspace-la
 
 const simulators = createSimulatorTabStorage()
 const provisional = new Map<string, Set<string>>()
-const rowsById = new WeakMap<readonly Tab[], Map<string, Tab>>()
+const emptyRows: readonly Tab[] = []
+const indexes = new WeakMap<
+  readonly Tab[],
+  { byId: Map<string, Tab>; chats: Map<string, Tab>; hasSimulator: boolean }
+>()
 
-export function drawnServerTab(state: AppState, workspace: string, id: string) {
-  const rows = state.unifiedTabsByWorktree[workspace]
-  if (!rows) {
-    return
-  }
-  let index = rowsById.get(rows)
+export function drawnServerTabIndex(state: AppState, workspace: string) {
+  const rows = state.unifiedTabsByWorktree[workspace] ?? emptyRows
+  let index = indexes.get(rows)
   if (!index) {
-    index = new Map(rows.map((tab) => [tab.id, tab]))
-    rowsById.set(rows, index)
+    index = { byId: new Map(), chats: new Map(), hasSimulator: false }
+    for (const tab of rows) {
+      index.byId.set(tab.id, tab)
+      if (tab.contentType === 'agent-session') {
+        index.chats.set(tab.entityId, tab)
+      }
+      index.hasSimulator ||= tab.contentType === 'simulator'
+    }
+    indexes.set(rows, index)
   }
-  return index.get(id)
+  return index
 }
 
 function owned(tab: Tab, host: ExecutionHostId): boolean {
@@ -47,15 +54,14 @@ export function noteDesktopCreatedServerTab(
   if (simulator) {
     return simulators.set(key, id, true)
   }
-  const ids = provisional.get(key) ?? new Set<string>()
-  ids.add(id)
-  provisional.set(key, ids)
+  provisional.set(key, (provisional.get(key) ?? new Set<string>()).add(id))
 }
 
 export function forgetDesktopCreatedServerTabsOf(
   workspace: string,
   host?: ExecutionHostId,
-  id?: string
+  id?: string,
+  simulator = !id
 ): void {
   const owner = parseExecutionHostId(host)
   if (owner?.kind !== 'runtime') {
@@ -63,21 +69,26 @@ export function forgetDesktopCreatedServerTabsOf(
   }
   const key = `${owner.environmentId}\0${workspace}`
   const ids = provisional.get(key)
-  for (const tabId of id ? [id] : [...(ids ?? []), ...(simulators.get(key) ?? [])]) {
-    if (!isTabOwnedByThisWindow(workspace, tabId, host)) {
-      continue
+  const ours = (tabId: string) => isTabOwnedByThisWindow(workspace, tabId, host)
+  for (const tabId of id ? [id] : (ids ?? [])) {
+    if (ours(tabId)) {
+      ids?.delete(tabId)
     }
-    ids?.delete(tabId)
-    simulators.set(key, tabId, false)
+  }
+  if (simulator) {
+    const targets = id ? [id] : [...(simulators.get(key) ?? [])]
+    simulators.update(
+      key,
+      targets.filter(ours).map((tabId) => [tabId, false])
+    )
   }
   if (!ids?.size) {
     provisional.delete(key)
   }
 }
 
-export function hasDesktopCreatedServerTab(environmentId: string, workspace: string, id: string) {
-  const key = `${environmentId}\0${workspace}`
-  return !!provisional.get(key)?.has(id) || !!simulators.get(key)?.has(id)
+export function hasProvisionalChatTab(environmentId: string, workspace: string, id: string) {
+  return !!provisional.get(`${environmentId}\0${workspace}`)?.has(id)
 }
 
 function launchLifecycle(tab: Tab) {
@@ -101,8 +112,9 @@ export function reconcileDesktopCreatedServerTabs(
   const key = `${environmentId}\0${workspace}`
   const host = toRuntimeExecutionHostId(environmentId)
   const ids = provisional.get(key)
+  const index = drawnServerTabIndex(state, workspace)
   for (const id of ids ?? []) {
-    const row = drawnServerTab(state, workspace, id)
+    const row = index.byId.get(id)
     if (
       row && owned(row, host)
         ? listed.has(id) || listed.has(row.entityId) || launchLifecycle(row) === 'failed'
@@ -114,33 +126,31 @@ export function reconcileDesktopCreatedServerTabs(
   if (!ids?.size) {
     provisional.delete(key)
   }
-  for (const id of simulators.get(key) ?? []) {
-    const row = drawnServerTab(state, workspace, id)
-    if (
-      isTabOwnedByThisWindow(workspace, id, host) &&
-      (listed.has(id) ||
-        (row && listed.has(row.entityId)) ||
-        (admitting && row?.contentType !== 'simulator'))
-    ) {
-      simulators.set(key, id, false)
+  const updates = new Map<string, boolean>()
+  for (const id of simulators.get(key, index.hasSimulator) ?? []) {
+    const row = index.byId.get(id)
+    const published = listed.has(id) || (row && listed.has(row.entityId))
+    const stale = admitting && row?.contentType !== 'simulator'
+    if ((published || stale) && isTabOwnedByThisWindow(workspace, id, host)) {
+      updates.set(id, false)
     }
   }
-  if (!admitting) {
-    return
-  }
-  for (const tab of state.unifiedTabsByWorktree[workspace] ?? []) {
+  for (const tab of admitting ? (state.unifiedTabsByWorktree[workspace] ?? []) : []) {
     if (listed.has(tab.id) || listed.has(tab.entityId) || !owned(tab, host)) {
       continue
     }
-    const lifecycle = launchLifecycle(tab)
-    if (
-      tab.contentType === 'simulator' ||
-      (tab.contentType === 'agent-session' &&
-        lifecycle !== 'failed' &&
-        (lifecycle || isUnlistedCreatedChat(workspace, tab.entityId, host)))
-    ) {
-      noteDesktopCreatedServerTab(environmentId, workspace, tab.id, tab.contentType === 'simulator')
+    if (tab.contentType === 'simulator') {
+      updates.set(tab.id, true)
+    } else if (tab.contentType === 'agent-session') {
+      const lifecycle = launchLifecycle(tab)
+      const created = lifecycle || isUnlistedCreatedChat(workspace, tab.entityId, host)
+      if (created && lifecycle !== 'failed') {
+        noteDesktopCreatedServerTab(environmentId, workspace, tab.id)
+      }
     }
+  }
+  if (updates.size) {
+    simulators.update(key, updates)
   }
 }
 
@@ -151,39 +161,19 @@ export function desktopCreatedServerTabHolds(
 ): HeldDrawnTabs {
   const host = toRuntimeExecutionHostId(environmentId)
   const created = (workspace: string, id: string): boolean => {
-    if (!draws(workspace)) {
-      return false
-    }
     const key = `${environmentId}\0${workspace}`
-    const row = drawnServerTab(getState(), workspace, id)
-    if (
-      row &&
-      (provisional.get(key)?.has(id) ||
-        (row.contentType === 'simulator' && simulators.get(key)?.has(id)))
-    ) {
-      return owned(row, host)
-    }
-    if (row && launchLifecycle(row) === 'failed') {
-      return owned(row, host)
-    }
-    const record = readStructuredAgentLaunchRecord(id)
-    if (record?.lifecycle !== 'failed') {
+    const index = drawnServerTabIndex(getState(), workspace)
+    const row = index.byId.get(id) ?? index.chats.get(id)
+    if (!draws(workspace) || !row || !owned(row, host)) {
       return false
     }
-    const retry = drawnServerTab(
-      getState(),
-      workspace,
-      record.tabId ?? structuredAgentSessionTabId(id)
-    )
-    return (
-      !!retry && retry.entityId === id && owned(retry, host) && launchLifecycle(retry) === 'failed'
-    )
+    return row.contentType === 'simulator'
+      ? !!simulators.get(key)?.has(row.id)
+      : !!provisional.get(key)?.has(row.id) || launchLifecycle(row) === 'failed'
   }
   return {
     isTabHeld: (workspace, id) =>
-      closedMirrorPage(environmentId, workspace, id) ||
-      created(workspace, id) ||
-      hasStructuredAgentLaunchCancellationTombstonePersisted(id, host),
+      created(workspace, id) || hasStructuredAgentLaunchCancellationTombstonePersisted(id, host),
     isGroupLayoutHeld: () => false,
     keepsInMainGroups: created
   }

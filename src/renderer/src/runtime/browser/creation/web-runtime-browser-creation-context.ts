@@ -1,4 +1,3 @@
-import { hasServerLayoutStream } from '../../workspace-layout/server/server-layout-apply-routes'
 import { isFrameDrawnServerWorkspace } from '../../web-session-tabs-sync/frame-drawn/frame-drawn-server-workspace-set'
 import {
   readRuntimeStatuses,
@@ -179,7 +178,6 @@ export function stageWebRuntimeBrowserCreation(context: WebRuntimeBrowserCreatio
       ? { focusAddressBar: args.stagedFocusAddressBar }
       : {}),
     clientHosted: context.expectsClientHosting,
-    namedByPage: context.hostSupportsKnownPageId && hasServerLayoutStream(environmentId),
     frameDrawn: context.frameDrawn
   })
   context.releaseDrawn = context.staged?.releaseDrawn

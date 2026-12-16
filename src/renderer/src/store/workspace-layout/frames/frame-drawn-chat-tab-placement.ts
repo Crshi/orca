@@ -8,7 +8,7 @@ import { findTabByIdOrChatAlias } from '../../../../../shared/agent-session/view
 import { useAppStore } from '@/store/index'
 import { readCachedRuntimeEnvironmentCapability } from '@/runtime/rpc/compatibility/runtime-compatibility-cache'
 import {
-  hasServerLayoutStream,
+  hasServerLayoutProvider,
   serverLayoutApplyRoute
 } from '@/runtime/workspace-layout/server/server-layout-apply-routes'
 import { isFrameDrawnServerWorkspace } from '@/runtime/web-session-tabs-sync/frame-drawn/frame-drawn-server-workspace-set'
@@ -31,7 +31,7 @@ export function holdFrameDrawnProvisionalChatTab(
   worktreeId: string,
   tabId: string
 ): void {
-  if (target?.kind === 'environment' && hasServerLayoutStream(target.environmentId)) {
+  if (target?.kind === 'environment' && hasServerLayoutProvider(target.environmentId)) {
     noteDesktopCreatedServerTab(target.environmentId, worktreeId, tabId)
   }
 }

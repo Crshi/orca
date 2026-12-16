@@ -6,7 +6,7 @@ import {
 import { clearPendingFrameDrawnFollowsForEnvironment } from './frame-drawn-follow-intent'
 
 // Why one source per workspace: frames and the mirror writing the same tree would fight.
-const frameDrawnWorktreeIdsByEnvironment = new Map<string, Set<string>>()
+const frameDrawnWorktreeIdsByEnvironment = new Map<string, ReadonlySet<string>>()
 /** Pure-client servers also block legacy mirroring for workspaces owned by other windows (filtered out of this window's frames). */
 const pureClientBlockedWorkspaceByEnvironment = new Map<string, (worktreeId: string) => boolean>()
 /** Pure-client paired servers whose handover settled (or loaded offline from last-seen): renderer skips all runtime:* saves. */
@@ -24,12 +24,6 @@ export function setFrameDrawnServerWorkspaces(
     return
   }
   frameDrawnWorktreeIdsByEnvironment.set(environmentId, new Set(worktreeIds))
-}
-
-export function addFrameDrawnServerWorkspace(environmentId: string, key: string): void {
-  const keys = frameDrawnWorktreeIdsByEnvironment.get(environmentId) ?? new Set<string>()
-  keys.add(key)
-  frameDrawnWorktreeIdsByEnvironment.set(environmentId, keys)
 }
 
 /** Mark a pure-client server's non-owned workspace mirror blocker, or clear on downgrade/removal. */

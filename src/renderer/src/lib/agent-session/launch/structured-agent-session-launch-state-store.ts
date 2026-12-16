@@ -1,7 +1,7 @@
 import { useAppStore } from '@/store/index'
 import { structuredLaunchSlotTabId } from './structured-agent-session-launch-slot'
 import {
-  drawnServerTab,
+  drawnServerTabIndex,
   forgetDesktopCreatedServerTabsOf
 } from '@/store/workspace-layout/frames/desktop-created-server-tabs'
 import { holdFrameDrawnProvisionalChatTab } from '@/store/workspace-layout/frames/frame-drawn-chat-tab-placement'
@@ -75,7 +75,7 @@ export function notifyStructuredLaunchListeners(sessionIds?: string | readonly s
           state.callers.attempt.kind === 'retry' &&
           previous === 'failed'
         ) {
-          const row = drawnServerTab(useAppStore.getState(), worktreeId, id)
+          const row = drawnServerTabIndex(useAppStore.getState(), worktreeId)?.byId.get(id)
           if (row?.executionHostId === executionHostId && row.entityId === sessionId) {
             holdFrameDrawnProvisionalChatTab(target, worktreeId, id)
           }
