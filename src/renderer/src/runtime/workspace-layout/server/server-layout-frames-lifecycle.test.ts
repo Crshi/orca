@@ -584,7 +584,7 @@ describe('paired server layout frames lifecycle (C3/C4 edge cases)', () => {
     })
     const c = chat()
     const pending = (id = c.id) =>
-      [ENV, 'other'].filter((env) => receipts.hasProvisionalChatTab(env, WT, id))
+      [ENV, 'other'].filter((env) => receipts.hasDesktopCreatedServerTab(env, WT, id))
     function start(install = true) {
       const store = harness.mirroredStore()
       const streams = mocks.streams!
@@ -694,6 +694,52 @@ describe('paired server layout frames lifecycle (C3/C4 edge cases)', () => {
       expect(pending()).toEqual([])
       await publish(c, setup)
       expect(selected()).toBe(c.id)
+    })
+
+    it.each(['workspace', 'split'])(
+      'derives a restored Simulator hold on first draw and %s ownership return until close',
+      async (transfer) => {
+        const { store, snapshot, order, held } = start()
+        store.getState().createUnifiedTab(WT, 'simulator', {
+          id: 'sim',
+          label: 'Simulator',
+          executionHostId: host
+        })
+        expect(pending('sim')).toEqual([])
+        await snapshot(serverLayout([setup]))
+        expect(order()).toContain('sim')
+        expect(held.isTabHeld(WT, 'sim')).toBe(true)
+        const identity = workspaceIdentityOf(host, WT)
+        setWindowOwnershipSnapshot(
+          transfer === 'workspace'
+            ? { claims: [], ownerByWorkspace: { [identity]: 'elsewhere' } }
+            : {
+                claims: [],
+                ownerByWorkspace: {},
+                splitByWorkspace: { [identity]: [{ windowKey: 'elsewhere', tabIds: ['sim'] }] }
+              }
+        )
+        try {
+          expect(pending('sim')).toEqual([])
+        } finally {
+          setWindowOwnershipSnapshot({ claims: [], ownerByWorkspace: {} })
+        }
+        expect(held.isTabHeld(WT, 'sim')).toBe(true)
+        store.getState().closeUnifiedTab('sim')
+        expect(pending('sim')).toEqual([])
+      }
+    )
+
+    it('retires a restored Simulator already listed on the first frame', async () => {
+      const { store, snapshot, order, held } = start()
+      store
+        .getState()
+        .createUnifiedTab(WT, 'simulator', { id: 'sim', label: 'Simulator', executionHostId: host })
+      receipts.noteDesktopCreatedServerTab(ENV, WT, 'sim')
+      await snapshot(serverLayout([setup, { ...c, id: 'sim', entityId: 'sim', kind: 'simulator' }]))
+      expect(order().filter((id) => id === 'sim')).toHaveLength(1)
+      expect(held.isTabHeld(WT, 'sim')).toBe(false)
+      expect(pending('sim')).toEqual([])
     })
 
     it('admits a late route with a replied chat and a desktop simulator but drops a stale mirror row', async () => {

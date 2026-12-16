@@ -58,8 +58,7 @@ export function createTabsCloseActions(
       const retireEditor = opts?.editorRetirementHandled
         ? () => {}
         : editorTabRetirement(set, get, state, tab)
-      const simulator = tab.contentType === 'simulator'
-      forgetDesktopCreatedServerTabsOf(worktreeId, tab.executionHostId, tab.id, simulator)
+      forgetDesktopCreatedServerTabsOf(worktreeId, tab.executionHostId, tab.id)
       const group = findGroupForTab(state.groupsByWorktree, worktreeId, tab.groupId)
       // Why: a tab whose group record vanished must still close; its order is the worktree's tabs.
       const groupOrder =

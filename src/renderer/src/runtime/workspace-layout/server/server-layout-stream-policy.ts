@@ -18,7 +18,8 @@ import {
   getWindowOwnershipSnapshot,
   isCurrentTabWindowWorkspace,
   isWorkspaceOwnedByThisWindow,
-  subscribeWindowOwnershipSnapshot
+  subscribeWindowOwnershipSnapshot,
+  workspaceRefForRenderer
 } from '@/lib/workspace/ownership/window-ownership-client'
 import {
   setPureClientPartitionFrozen,
@@ -65,7 +66,7 @@ export function resolveWantedServerStreams(
 /** Notify a pure-client paired server stream whenever desktop window ownership changes for this server's workspaces. */
 export function watchPairedServerOwnershipChanges(
   environmentId: string,
-  onChanged: () => void
+  onChanged: (transferred: ReadonlySet<string>) => void
 ): () => void {
   const targetHostId = toRuntimeExecutionHostId(environmentId)
   let prev = getWindowOwnershipSnapshot()
@@ -81,9 +82,24 @@ export function watchPairedServerOwnershipChanges(
       (hostId) => hostId === targetHostId
     )
     const splitChanged = prev.splitByWorkspace !== next.splitByWorkspace
+    const transferred = new Set([...arrived, ...departed])
+    if (splitChanged) {
+      for (const identity of new Set([
+        ...Object.keys(prev.splitByWorkspace ?? {}),
+        ...Object.keys(next.splitByWorkspace ?? {})
+      ])) {
+        if (prev.splitByWorkspace?.[identity] === next.splitByWorkspace?.[identity]) {
+          continue
+        }
+        const ref = workspaceRefForRenderer(identity)
+        if (ref.hostId === targetHostId) {
+          transferred.add(ref.workspaceKey)
+        }
+      }
+    }
     prev = next
-    if (arrived.length > 0 || departed.length > 0 || splitChanged) {
-      onChanged()
+    if (transferred.size > 0 || splitChanged) {
+      onChanged(transferred)
     }
   })
 }

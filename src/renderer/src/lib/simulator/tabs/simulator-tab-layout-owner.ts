@@ -78,5 +78,5 @@ export function noteSimulatorTabCreatedHere(
   tabId: string
 ): void {
   // L290 deletes this: post-flip, the host runs the simulator and streams it (#6701).
-  noteDesktopCreatedServerTab(environmentId, worktreeId, tabId, true)
+  noteDesktopCreatedServerTab(environmentId, worktreeId, tabId)
 }

@@ -73,8 +73,7 @@ function openServerFrames(
       }
       if (serverRemoved && !translator.serverLayout(key)) {
         const host = toRuntimeExecutionHostId(environmentId)
-        const index = tabs.drawnServerTabIndex(store.getState(), key)
-        tabs.forgetDesktopCreatedServerTabsOf(key, host, undefined, index.hasSimulator)
+        tabs.forgetDesktopCreatedServerTabsOf(key, host)
       } else {
         returned.push(key)
       }
@@ -101,7 +100,7 @@ function openServerFrames(
     const added = [...keys].filter((key) => !gated.has(key))
     const state = store.getState()
     for (const key of keys) {
-      const admitting = !gated.has(key) || (changed !== undefined && !serverRemoved)
+      const admitting = !gated.has(key) || (changed?.has(key) === true && !serverRemoved)
       if (!admitting && !changed?.has(key)) {
         continue
       }
@@ -214,8 +213,8 @@ function openServerFrames(
     }
   })
   /** Gates, then draws, workspaces that may gate only now. */
-  function admitNew(): void {
-    const added = live ? regate() : []
+  function admitNew(transferred?: ReadonlySet<string>): void {
+    const added = live ? regate(false, transferred) : []
     showHeld()
     if (added.length > 0) {
       // The mirror may have drawn them meanwhile.
@@ -240,8 +239,8 @@ function openServerFrames(
     routing = next
     admitNew()
   })
-  const stopOwnershipWatch = watchPairedServerOwnershipChanges(environmentId, () => {
-    admitNew()
+  const stopOwnershipWatch = watchPairedServerOwnershipChanges(environmentId, (transferred) => {
+    admitNew(transferred)
     reportCurrent()
   })
   // Layout intents for a workspace these frames draw go to this server's main (H5c).
