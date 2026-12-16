@@ -178,6 +178,7 @@ export function stageWebRuntimeBrowserCreation(context: WebRuntimeBrowserCreatio
       ? { focusAddressBar: args.stagedFocusAddressBar }
       : {}),
     clientHosted: context.expectsClientHosting,
+    namedByPage: context.hostSupportsKnownPageId,
     frameDrawn: context.frameDrawn
   })
   context.releaseDrawn = context.staged?.releaseDrawn

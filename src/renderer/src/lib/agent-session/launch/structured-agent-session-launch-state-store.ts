@@ -1,3 +1,7 @@
+import { useAppStore } from '@/store/index'
+import { structuredAgentSessionTabId } from '../../../../../shared/agent-session/view/structured-agent-session-projection'
+import { forgetDesktopCreatedServerTabsOf } from '@/store/workspace-layout/frames/desktop-created-server-tabs'
+import { holdFrameDrawnProvisionalChatTab } from '@/store/workspace-layout/frames/frame-drawn-chat-tab-placement'
 import { launchStateLifecycle } from './structured-agent-session-launch-lifecycle'
 import type { StructuredLaunchFailure } from './structured-agent-session-launch-failure'
 import type { StructuredLaunchRecoveryState } from './structured-agent-session-launch-recovery'
@@ -8,6 +12,7 @@ import type {
 } from './structured-agent-session-launch-callers'
 import {
   deleteStructuredAgentLaunchRecord,
+  readStructuredAgentLaunchRecord,
   updateStructuredAgentLaunchRecords,
   writeStructuredAgentLaunchRecord
 } from './structured-agent-session-launch-persistence'
@@ -49,7 +54,25 @@ export function clearStructuredLaunchStateStoreForTests(): void {
 export function notifyStructuredLaunchListeners(sessionIds?: string | readonly string[]): void {
   function* changes(): Generator<readonly [string, StructuredAgentLaunchPersistedRecord | null]> {
     for (const state of structuredLaunchesBySessionId.values()) {
-      yield [state.intent.sessionId, structuredLaunchRecord(state)]
+      const { target, worktreeId, sessionId, executionHostId, params } = state.intent
+      const record = structuredLaunchRecord(state)
+      if (target.kind === 'environment') {
+        const id = params.tabId ?? structuredAgentSessionTabId(sessionId)
+        if (record?.lifecycle === 'failed' || state.cancelled) {
+          forgetDesktopCreatedServerTabsOf(worktreeId, executionHostId, id)
+        } else if (
+          record?.lifecycle === 'pending' &&
+          state.callers.attempt.kind === 'retry' &&
+          readStructuredAgentLaunchRecord(sessionId)?.lifecycle === 'failed'
+        ) {
+          const rows = useAppStore.getState().unifiedTabsByWorktree[worktreeId]
+          const row = rows?.find((tab) => tab.id === id && tab.entityId === sessionId)
+          if (row?.executionHostId === executionHostId) {
+            holdFrameDrawnProvisionalChatTab(target, worktreeId, id)
+          }
+        }
+      }
+      yield [sessionId, record]
     }
   }
   updateStructuredAgentLaunchRecords(changes())

@@ -29,7 +29,15 @@ export const LOCAL_LAYOUT_APPLY_ORIGIN: LayoutApplyOrigin = { framesKey: 'local'
 
 type RouteProvider = (worktreeId: string) => ServerLayoutApplyRoute | null
 
+export function mirrorBrowserCreateKey(environmentId: string, pageId = ''): string {
+  return `\0mirror-browser\0${environmentId}\0${pageId}`
+}
+
 const providers = new Map<string, RouteProvider>()
+
+export function hasServerLayoutStream(environmentId: string): boolean {
+  return providers.has(environmentId)
+}
 
 export function provideServerLayoutApplyRoutes(
   environmentId: string,

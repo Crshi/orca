@@ -24,14 +24,17 @@ import {
   type RuntimeStatuses
 } from '@/store/slices/runtime-status/views/runtime-status-subscriptions'
 import {
-  DESKTOP_CREATED_SERVER_TAB_HOLDS,
-  forgetPublishedServerTabs,
-  pruneDesktopCreatedServerTabs
+  desktopCreatedServerTabHolds,
+  reconcileDesktopCreatedServerTabs
 } from '@/store/workspace-layout/frames/desktop-created-server-tabs'
 import { serverHeldPanes, showServerLayoutHeldPanes } from './server-held-panes'
 import { onServerControlConnected } from './server-layout-view-report'
 import { openWorkspaceLayoutFrameSync } from '../frames/workspace-layout-frame-sync'
-import { provideServerLayoutApplyRoutes } from './server-layout-apply-routes'
+import { isDrawnTabHeld, onDrawnTabsRedraw } from '../intents/layout-owner-drawn-tab-holds'
+import {
+  mirrorBrowserCreateKey,
+  provideServerLayoutApplyRoutes
+} from './server-layout-apply-routes'
 import { createPureClientFreezeController } from './pure-client-desktop-overlay-sync'
 import { createServerEditorHandover } from './server-layout-editor-handover'
 import { mirroredRuntimeEnvironmentIdForWorkspace } from '../../web-session-tabs-sync/workspace-selection/mirrored-workspace-owner'
@@ -85,12 +88,23 @@ function openServerFrames(
     })
   /** Per connection: a workspace a refusal kept on the mirror tries again on the next one. */
   let handover = startHandover()
+  const waiting = (key: string) => isDrawnTabHeld(key, mirrorBrowserCreateKey(environmentId))
+  const admits = (key: string) => !waiting(key) && handover.admits(key)
   /** Gates the workspaces the stream holds that are this server's; returns the ones newly gated. */
-  const regate = (serverRemoved = false): string[] => {
+  const regate = (serverRemoved = false, changed?: ReadonlySet<string>): string[] => {
     const keys = new Set(
-      translator.keys().filter((key) => owns(key) && (gated.has(key) || handover.admits(key)))
+      translator.keys().filter((key) => owns(key) && (gated.has(key) || admits(key)))
     )
     const added = [...keys].filter((key) => !gated.has(key))
+    for (const key of keys) {
+      const admitting = !gated.has(key) || (changed !== undefined && !serverRemoved)
+      if (!admitting && !changed?.has(key)) {
+        continue
+      }
+      const tabs = translator.serverLayout(key)?.tabs ?? []
+      const listed = new Set(tabs.flatMap((tab) => [tab.id, tab.entityId]))
+      reconcileDesktopCreatedServerTabs(store.getState(), environmentId, key, listed, admitting)
+    }
     if (added.length > 0 || keys.size !== gated.size) {
       gate(keys, serverRemoved)
     } else if (live || serverRemoved) {
@@ -164,23 +178,18 @@ function openServerFrames(
       const ours = draws(state)
       return (key) => gated.has(key) && ours(key)
     },
-    heldTabs: DESKTOP_CREATED_SERVER_TAB_HOLDS,
+    heldTabs: desktopCreatedServerTabHolds(environmentId, () => store.getState()),
     translate: (frame) => {
       const translated = translator.translate(frame)
-      // A tab this desktop created that the server now lists is the server's from here on.
-      for (const key of translator.keys()) {
-        const layout = translator.serverLayout(key)
-        forgetPublishedServerTabs(
-          key,
-          (layout?.tabs ?? []).flatMap((tab) => [tab.id, tab.entityId])
-        )
-      }
       // Before the frame shows: the mirror must not write a workspace the frames now draw. Read
       // `live` first: a replacement stream's first snapshot may omit an inherited workspace, which
       // returns to the mirror.
       const wasLive = live
       live ||= frame.type === 'snapshot'
-      regate(wasLive)
+      regate(
+        wasLive,
+        new Set('workspaces' in frame ? frame.workspaces.map((w) => w.key) : [frame.key])
+      )
       if (frame.type === 'snapshot') {
         viewReport.reset()
         // Two microtasks outlive queued flush; an unchanged snapshot otherwise never resends the view.
@@ -225,6 +234,11 @@ function openServerFrames(
     routing = next
     admitNew()
   })
+  const stopBrowserWait = onDrawnTabsRedraw((keys) => {
+    if (keys.some((key) => !gated.has(key) && translator.serverLayout(key) && !waiting(key))) {
+      admitNew()
+    }
+  })
   const stopOwnershipWatch = watchPairedServerOwnershipChanges(environmentId, () => {
     admitNew()
     reportCurrent()
@@ -250,6 +264,7 @@ function openServerFrames(
       pureFreeze.close(returnWorkspaces)
       handover.close()
       stopRoutes()
+      stopBrowserWait()
       stopOwnershipWatch()
       stopRouting()
       stopControlWatch()
@@ -270,8 +285,6 @@ function openServerFrames(
 /** Opens one stream per reachable server advertising the capability; reopens on a new runtime or
  *  pairing, and closes when the server is removed or stops advertising it. */
 export function installServerLayoutFrames(store: FramesStore): () => void {
-  // Before any frame: a held tab the restored session no longer has must not come back.
-  pruneDesktopCreatedServerTabs(store.getState())
   const streams = createServerStreamReconciler(
     () => runtimeStatusSubscriptionsFor(store).readStatuses(),
     (environmentId, inherited, onRefused) =>

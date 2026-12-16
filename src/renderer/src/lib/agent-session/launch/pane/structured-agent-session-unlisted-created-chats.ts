@@ -34,8 +34,13 @@ export function recordUnlistedCreatedChat(
   unlistedCreatedChats.set(key, record)
 }
 
-export function isUnlistedCreatedChat(worktreeId: string, sessionId: string): boolean {
-  return unlistedCreatedChats.has(chatKey(worktreeId, sessionId))
+export function isUnlistedCreatedChat(
+  worktreeId: string,
+  sessionId: string,
+  host?: ExecutionHostId
+): boolean {
+  const entry = unlistedCreatedChats.get(chatKey(worktreeId, sessionId))
+  return !!entry && (!host || entry.executionHostId === host)
 }
 
 /** `listedBy` limits the release to a list from the host the chat was created on. */

@@ -1,3 +1,22 @@
+import { useAppStore } from '@/store/index'
+import { structuredAgentSessionTabId } from '../../../../../shared/agent-session/view/chat-pane-address'
+import { holdFrameDrawnProvisionalChatTab } from '@/store/workspace-layout/frames/frame-drawn-chat-tab-placement'
+import {
+  desktopCreatedServerTabEnvironments,
+  desktopCreatedServerTabHolds,
+  forgetDesktopCreatedServerTabsOf,
+  noteDesktopCreatedServerTab
+} from '@/store/workspace-layout/frames/desktop-created-server-tabs'
+import {
+  recordUnlistedCreatedChat,
+  forgetUnlistedCreatedChat
+} from '@/lib/agent-session/launch/pane/structured-agent-session-unlisted-created-chats'
+import { createStructuredLaunchCallerGroup } from '@/lib/agent-session/launch/structured-agent-session-launch-callers'
+import {
+  clearStructuredLaunchStateStoreForTests,
+  notifyStructuredLaunchListeners
+} from '@/lib/agent-session/launch/structured-agent-session-launch-state-store'
+import { resetStructuredAgentLaunchPersistenceForTests } from '@/lib/agent-session/launch/structured-agent-session-launch-persistence'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { toRuntimeExecutionHostId } from '../../../../../shared/execution-host/execution-host'
 import { toRemoteRuntimePtyId } from '../../../../../shared/remote-runtime/remote-runtime-pty-id'
@@ -20,6 +39,10 @@ import { setWindowOwnershipSnapshot } from '@/lib/workspace/ownership/window-own
 import { layoutFrameSourceHolds } from '../frames/layout-frame-source-holds'
 import { createTestStore } from '../../../store/testing/app-store-test-fixture'
 import { mainLayoutFrameSender } from '../testing/main-loaded-layout-frames.test-fixture'
+import {
+  pendingChatLaunch,
+  mirrorBrowserRequests
+} from './testing/server-layout-provisional-tabs.test-fixture'
 import {
   CAPABLE,
   createFakeLayoutStreams,
@@ -558,5 +581,310 @@ describe('paired server layout frames lifecycle (C3/C4 edge cases)', () => {
           call.params.closed === true
       )
     ).toBe(true)
+  })
+  describe('first server frame', () => {
+    const host = toRuntimeExecutionHostId(ENV)
+    const setup = serverTerminalTab('setup', LEAF_ID, 'setup-pty')
+    const setupId = toWebTerminalSurfaceTabId('setup')
+    const chat = (sessionId = 'C'): PublishedTab => ({
+      id: structuredAgentSessionTabId(sessionId),
+      entityId: sessionId,
+      kind: 'agent-session',
+      agentSessionAgent: 'claude',
+      executionHostId: 'local',
+      createdAt: NOW,
+      customTitle: null,
+      color: null
+    })
+    const c = chat()
+    const pending = (id = c.id) => desktopCreatedServerTabEnvironments(WT, id)
+    function start(install = true) {
+      const store = harness.mirroredStore()
+      vi.spyOn(useAppStore, 'getState').mockImplementation(store.getState)
+      store.setState({ activeWorktreeId: WT, activeWorkspaceExecutionHostId: host })
+      harness.setServers(store, [CAPABLE])
+      if (install) {
+        harness.install(store)
+      }
+      const sender = mainLayoutFrameSender()
+      const send = (frame: ReturnType<typeof sender.records>) =>
+        mocks.streams!.send(mocks.streams!.openTo(ENV), frame)
+      const snapshot = (layout?: PublishedWorkspaceLayout) =>
+        send(senderSnapshot(sender, layout ? { [WT]: layout } : {}, 1))
+      const publish = async (...tabs: PublishedTab[]) => {
+        send(sender.records(WT, serverLayout(tabs)))
+        await settle()
+      }
+      const draw = (tab = c) => {
+        store.getState().createUnifiedTab(WT, 'agent-session', {
+          id: tab.id,
+          entityId: tab.entityId,
+          executionHostId: host,
+          agentSessionAgent: 'claude',
+          label: 'Chat'
+        })
+        holdFrameDrawnProvisionalChatTab({ kind: 'environment', environmentId: ENV }, WT, tab.id)
+        store.getState().setActiveTabType('agent-session', WT)
+      }
+      const order = () => store.getState().groupsByWorktree[WT]?.flatMap((g) => g.tabOrder) ?? []
+      const selected = () =>
+        store
+          .getState()
+          .groupsByWorktree[WT]?.find((g) => g.id === store.getState().activeGroupIdByWorktree[WT])
+          ?.activeTabId
+      return { store, snapshot, publish, draw, order, selected, send, sender }
+    }
+
+    afterEach(() => {
+      forgetDesktopCreatedServerTabsOf(WT, host)
+      forgetDesktopCreatedServerTabsOf(WT, toRuntimeExecutionHostId('other'))
+      clearStructuredLaunchStateStoreForTests()
+      resetStructuredAgentLaunchPersistenceForTests()
+      forgetUnlistedCreatedChat(WT, c.entityId)
+      vi.restoreAllMocks()
+    })
+
+    it('keeps the selected chat in every commit from an empty stream through publication', async () => {
+      const { store, snapshot, publish, draw, order, selected } = start()
+      snapshot()
+      await settle()
+      draw()
+      const commits: string[][] = []
+      const stop = store.subscribe((state, prev) => {
+        if (state.groupsByWorktree !== prev.groupsByWorktree) {
+          commits.push([selected() ?? '', state.activeTabType, ...order()])
+        }
+      })
+      await publish(setup)
+      expect(pending()).toEqual([ENV])
+      await publish(setup)
+      await publish(setup, c)
+      stop()
+      expect(commits.length).toBeGreaterThanOrEqual(2)
+      for (const [active, type, ...tabs] of commits) {
+        expect(active).toBe(c.id)
+        expect(type).toBe('agent-session')
+        expect(tabs.sort()).toEqual([c.id, setupId].sort())
+      }
+      expect(pending()).toEqual([])
+      await publish(setup)
+      expect(order()).toEqual([setupId])
+    })
+
+    it('respects switching away with two pending chats and a different root group', async () => {
+      const { store, snapshot, publish, draw, order, selected } = start()
+      const second = chat('D')
+      draw()
+      draw(second)
+      snapshot(layoutFor(WT, [setup]))
+      await settle()
+      expect(selected()).toBe(second.id)
+      expect(order()).toEqual(expect.arrayContaining([setupId, c.id, second.id]))
+      store.getState().activateTab(setupId)
+      await publish(setup, second)
+      expect(selected()).toBe(setupId)
+      expect(pending(second.id)).toEqual([])
+      expect(pending()).toEqual([ENV])
+    })
+
+    it('keeps Chat when it publishes first and Setup joins later', async () => {
+      const { snapshot, publish, draw, selected } = start()
+      draw()
+      snapshot(serverLayout([c]))
+      await settle()
+      expect(pending()).toEqual([])
+      await publish(c, setup)
+      expect(selected()).toBe(c.id)
+    })
+
+    it('admits a late route with a replied chat and a desktop simulator but drops a stale mirror row', async () => {
+      const { store, snapshot, draw, order } = start(false)
+      draw()
+      recordUnlistedCreatedChat(WT, c.entityId, host)
+      store
+        .getState()
+        .createUnifiedTab(WT, 'simulator', { id: 'sim', label: 'Simulator', executionHostId: host })
+      mocks.owners.delete(WT)
+      harness.install(store)
+      snapshot(serverLayout([setup]))
+      await settle()
+      mocks.owners.set(WT, ENV)
+      store.setState({ repos: [] })
+      await settle()
+      expect(order().sort()).toEqual([setupId, c.id, 'sim'].sort())
+      expect(pending()).toEqual([ENV])
+      forgetDesktopCreatedServerTabsOf(WT, host)
+      expect(pending('sim')).toEqual([])
+    })
+
+    it('retires a refusal without synthesizing a Retry tab', async () => {
+      const { snapshot, order } = start()
+      pendingChatLaunch(c.entityId).callers.outcome = 'failed'
+      notifyStructuredLaunchListeners(c.entityId)
+      snapshot(serverLayout([setup]))
+      await settle()
+      expect(order()).toEqual([setupId])
+      expect(pending()).toEqual([])
+    })
+
+    it('keeps a failed Retry surface, re-arms the retry and waits through unknown and successful replies', async () => {
+      const { snapshot, publish, draw, selected } = start()
+      const state = pendingChatLaunch(c.entityId)
+      draw()
+      state.callers.outcome = 'failed'
+      notifyStructuredLaunchListeners(c.entityId)
+      expect(pending()).toEqual([])
+      snapshot(serverLayout([setup]))
+      await settle()
+      expect(selected()).toBe(c.id)
+      state.callers = createStructuredLaunchCallerGroup({ kind: 'retry' })
+      notifyStructuredLaunchListeners(c.entityId)
+      expect(pending()).toEqual([ENV])
+      for (const outcome of ['unknown', 'published'] as const) {
+        state.callers.outcome = outcome
+        notifyStructuredLaunchListeners(c.entityId)
+        await publish({ ...setup, customTitle: outcome })
+        expect(pending()).toEqual([ENV])
+        expect(selected()).toBe(c.id)
+      }
+      await publish(setup, c)
+      expect(pending()).toEqual([])
+    })
+
+    it('suppresses late affirmative publication after closing a provisional chat', async () => {
+      const { store, snapshot, draw, order } = start()
+      pendingChatLaunch(c.entityId)
+      draw()
+      store.getState().closeUnifiedTab(c.id)
+      expect(pending()).toEqual([])
+      expect(order()).not.toContain(c.id)
+      snapshot(serverLayout([setup, { ...c, id: 'late-alias' }]))
+      await settle()
+      expect(order()).toEqual([setupId])
+    })
+
+    it('keeps a restored uncertain launch through reconnect and prunes only missing owned rows', async () => {
+      const { store, snapshot, draw, order } = start(false)
+      const state = pendingChatLaunch(c.entityId)
+      state.visibilityUnknown = true
+      notifyStructuredLaunchListeners(c.entityId)
+      clearStructuredLaunchStateStoreForTests()
+      draw()
+      noteDesktopCreatedServerTab(ENV, WT, 'missing')
+      noteDesktopCreatedServerTab('other', WT, c.id)
+      harness.install(store)
+      snapshot(serverLayout([setup]))
+      await settle()
+      expect(order()).toContain(c.id)
+      expect(pending('missing')).toEqual([])
+      harness.setServers(store, [{ ...CAPABLE, pairingRevision: 2 }])
+      snapshot(serverLayout([setup]))
+      await settle()
+      expect(order()).toContain(c.id)
+      snapshot(serverLayout([setup, c]))
+      await settle()
+      expect(pending()).toEqual(['other'])
+    })
+
+    it('does not consume a different window’s receipt', async () => {
+      const { snapshot, draw, store } = start()
+      draw()
+      setWindowOwnershipSnapshot({
+        claims: [],
+        ownerByWorkspace: { [workspaceIdentityOf(host, WT)]: 'elsewhere' }
+      })
+      try {
+        snapshot(serverLayout([setup, c]))
+        await settle()
+        expect(desktopCreatedServerTabHolds(ENV, store.getState).isTabHeld(WT, c.id)).toBe(false)
+        expect(pending()).toEqual([ENV])
+      } finally {
+        setWindowOwnershipSnapshot({ claims: [], ownerByWorkspace: {} })
+      }
+    })
+    function browsers() {
+      const run = start()
+      return { ...run, ...mirrorBrowserRequests(run.store, setup) }
+    }
+    it.each(['mirror first', 'reply first'])(
+      'keeps one browser through adoption and publication (%s)',
+      async (ordering) => {
+        const { snapshot, open, requests, mirror, layout, closed, order, send, sender } = browsers()
+        const result = open()
+        const { id, reply } = requests[0]!
+        snapshot(serverLayout([setup]))
+        await settle()
+        expect(isFrameDrawnServerWorkspace(ENV, WT)).toBe(false)
+        expect(order()).toContain(id)
+        if (ordering === 'mirror first') {
+          mirror(id)
+        }
+        reply({ ok: true, result: { browserPageId: id, frameSeq: 2 } })
+        await settle()
+        expect(isFrameDrawnServerWorkspace(ENV, WT)).toBe(false)
+        if (ordering === 'reply first') {
+          mirror(id)
+        }
+        send(sender.records(WT, layout(id), 2))
+        expect(await result).toBe(true)
+        await settle()
+        expect(isFrameDrawnServerWorkspace(ENV, WT)).toBe(true)
+        expect(order().sort()).toEqual([setupId, id].sort())
+        expect(pending(id)).toEqual([])
+        expect(closed).toEqual([])
+      }
+    )
+
+    it('waits for overlapping creates and keeps the confirmed page over a stale layout after a refusal', async () => {
+      const { open, requests, mirror, snapshot, order, layout, sender, send } = browsers()
+      const one = open()
+      const two = open()
+      const { id, reply } = requests[0]!
+      snapshot(serverLayout([setup]))
+      mirror(id)
+      reply({ ok: true, result: { browserPageId: id } })
+      expect(await one).toBe(true)
+      expect(isFrameDrawnServerWorkspace(ENV, WT)).toBe(false)
+      requests[1]!.reply({ ok: false, error: { code: 'invalid_argument', message: 'refused' } })
+      expect(await two).toBe(false)
+      await settle()
+      expect(order().sort()).toEqual([setupId, id].sort())
+      expect(pending(id)).toEqual([ENV])
+      send(sender.records(WT, layout(id), 2))
+      await settle()
+      expect(pending(id)).toEqual([])
+    })
+
+    it('suppresses late mirror adoption after close and waits for the cleanup frame', async () => {
+      const {
+        store,
+        open,
+        requests,
+        mirror,
+        snapshot,
+        order,
+        layout,
+        sender,
+        send,
+        cleanup,
+        closed
+      } = browsers()
+      const result = open()
+      const { id, reply } = requests[0]!
+      snapshot(layout(id))
+      store.getState().closeBrowserTab(id, { reason: 'cleanup' })
+      mirror(id)
+      expect(order()).not.toContain(id)
+      reply({ ok: true, result: { browserPageId: id, frameSeq: 1 } })
+      await settle()
+      expect(closed).toEqual([id])
+      cleanup.resolve({ ok: true, result: { closed: true, frameSeq: 2 } })
+      await settle()
+      expect(isFrameDrawnServerWorkspace(ENV, WT)).toBe(false)
+      send(sender.records(WT, serverLayout([setup]), 2))
+      expect(await result).toBe(false)
+      await settle()
+      expect(order()).toEqual([setupId])
+    })
   })
 })

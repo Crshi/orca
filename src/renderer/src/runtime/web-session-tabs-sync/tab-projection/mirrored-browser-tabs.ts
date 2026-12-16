@@ -1,3 +1,5 @@
+import { mirrorBrowserCreateKey } from '@/runtime/workspace-layout/server/server-layout-apply-routes'
+import { isDrawnTabHeld } from '@/runtime/workspace-layout/intents/layout-owner-drawn-tab-holds'
 import { redactBrowserMetadata } from '../../../../../shared/browser/browser-metadata-redaction'
 import {
   browserInitializationPresentation,
@@ -46,18 +48,14 @@ export function findBrowserWorkspaceForRemotePage(
         remotePageId: page.remoteBrowserPageId
       }
       if (identity.environmentId === environmentId && identity.remotePageId === remotePageId) {
-        if (preferredWorkspaceId !== undefined && workspace.id === preferredWorkspaceId) {
+        if (workspace.id === preferredWorkspaceId) {
           match = { workspace, page }
           break
         }
         match ??= { workspace, page }
       }
     }
-    if (
-      match &&
-      preferredWorkspaceId !== undefined &&
-      match.workspace.id === preferredWorkspaceId
-    ) {
+    if (match && match.workspace.id === preferredWorkspaceId) {
       break
     }
   }
@@ -185,6 +183,7 @@ export function buildMirroredBrowserTabs(
   now: number,
   reconciliation?: WebSessionTabsSnapshotApplyOptions['reconcileBrowserPage']
 ): MirroredBrowserTab[] {
+  const key = snapshot.worktree
   const renderedGroupIds = collectLayoutGroupIds(state.layoutByWorktree[snapshot.worktree])
   const clientGroupIds = new Set(
     (state.groupsByWorktree[snapshot.worktree] ?? []).map((group) => group.id)
@@ -199,11 +198,10 @@ export function buildMirroredBrowserTabs(
       tab.browserWorkspaceId
     )
     if (!existing) {
-      namesTabOfAnotherHost ??= createAnotherHostBrowserTabMatcher(
-        state,
-        snapshot.worktree,
-        environmentId
-      )
+      if (isDrawnTabHeld(key, mirrorBrowserCreateKey(environmentId, tab.browserPageId))) {
+        return []
+      }
+      namesTabOfAnotherHost ??= createAnotherHostBrowserTabMatcher(state, key, environmentId)
       if (namesTabOfAnotherHost(tab)) {
         return []
       }

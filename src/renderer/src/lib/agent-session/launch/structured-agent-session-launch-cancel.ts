@@ -1,3 +1,4 @@
+import { forgetDesktopCreatedServerTabsOf } from '@/store/workspace-layout/frames/desktop-created-server-tabs'
 import { retireStructuredAgentSessionReadOwner } from '@/components/native-chat/session/structured/read/structured-agent-session-read-owner-registry'
 import { structuredAgentSessionTargetForHost } from '@/runtime/native-chat/session-ownership/structured-agent-session-owner'
 import {
@@ -13,6 +14,7 @@ import {
 } from './structured-agent-session-launch-persistence'
 import {
   removeStructuredLaunchSlot,
+  structuredLaunchSlotTabId,
   type StructuredLaunchSlotOwner
 } from './structured-agent-session-launch-slot'
 import {
@@ -31,10 +33,11 @@ function markStructuredAgentSessionLaunchCancelledInternal(
   const state = getStructuredLaunchStateBySessionId(sessionId)
   const record = readStructuredAgentLaunchRecord(sessionId)
   const surfaceAddress = state?.intent.surfaceAddress ?? record?.surfaceAddress
-  const slotTabId = state?.intent.params.tabId ?? record?.tabId
+  const slotTabId = structuredLaunchSlotTabId(sessionId)
   const matchingState = state?.intent.worktreeId === worktreeId ? state : undefined
   const host = matchingState?.intent.executionHostId ?? record?.executionHostId ?? executionHostId
   const target = matchingState?.intent.target ?? structuredAgentSessionTargetForHost(host)
+  forgetDesktopCreatedServerTabsOf(worktreeId, host, slotTabId)
   if (state?.intent.worktreeId === worktreeId) {
     // The launch's own owner outranks the caller's: it is the host the create was sent to.
     if (state.intent.executionHostId === LOCAL_EXECUTION_HOST_ID) {
