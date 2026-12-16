@@ -18,6 +18,12 @@ vi.mock('../../web-session-tabs-sync/workspace-selection/mirrored-workspace-owne
   mirroredRuntimeEnvironmentIdForWorkspace: () => ENV
 }))
 const host = toRuntimeExecutionHostId(ENV)
+const stores: ReturnType<typeof createSimulatorTabStorage>[] = []
+function storage() {
+  const instance = createSimulatorTabStorage()
+  stores.push(instance)
+  return instance
+}
 const target = Object.assign(new EventTarget(), { api: {} })
 const key = 'orca.desktop-created-server-tabs.v1'
 const invalidate = (newValue?: string) =>
@@ -40,6 +46,7 @@ beforeEach(() => {
   vi.stubGlobal('localStorage', { getItem: read.mockClear(), setItem: write.mockClear() })
 })
 afterEach(() => {
+  stores.splice(0).forEach((store) => store.close())
   setWindowOwnershipSnapshot({ claims: [], ownerByWorkspace: {} })
   registry.clearStructuredLaunchStateStoreForTests()
   launches.resetStructuredAgentLaunchPersistenceForTests()
@@ -52,8 +59,8 @@ it.each([true, false])('merges stale caches under quota (locks %s)', async (lock
   if (locked) {
     vi.stubGlobal('navigator', { locks })
   }
-  const a = createSimulatorTabStorage()
-  const b = createSimulatorTabStorage()
+  const a = storage()
+  const b = storage()
   b.get(bucket)
   a.set(bucket, 'a', true)
   b.set(bucket, 'b', true)
@@ -83,7 +90,7 @@ it.each(['quota', 'lock'])('drops only unsaved pairs on %s failure', async (mode
   } else {
     vi.stubGlobal('localStorage', { getItem: read, setItem: quota })
   }
-  const peer = createSimulatorTabStorage()
+  const peer = storage()
   peer.set(bucket, 'removed', false)
   for (const id of fresh) {
     peer.set(bucket, id, true)
@@ -98,13 +105,13 @@ it.each(['quota', 'lock'])('drops only unsaved pairs on %s failure', async (mode
 })
 
 it('skips peer reads for unchanged events and nine unrelated workspaces without Simulators', () => {
-  const peers = Array.from({ length: 9 }, () => createSimulatorTabStorage())
+  const peers = Array.from({ length: 9 }, () => storage())
   peers.forEach((peer) => peer.get(bucket))
   read.mockClear()
   invalidate(disk)
   peers.forEach((peer) => peer.get(bucket))
   expect(read).not.toHaveBeenCalled()
-  createSimulatorTabStorage().set(bucket, 'new', true)
+  storage().set(bucket, 'new', true)
   read.mockClear()
   const parse = vi.spyOn(JSON, 'parse')
   invalidate(disk)
@@ -157,11 +164,11 @@ it.each([100, 1000])('indexes %i rows and batches Simulator changes', (n) => {
   setWindowOwnershipSnapshot({ claims: [], ownerByWorkspace })
   disk = '[]'
   invalidate(disk)
-  expect(restricted(WT, '0')).toBe(false)
   const chatOnly = { ...state, unifiedTabsByWorktree: { [WT]: indexed.slice(-2) } }
   tabs.reconcileDesktopCreatedServerTabs(chatOnly, ENV, WT, new Set(), false)
   expect(restricted(WT, 'chat')).toBe(false)
   expect(read).not.toHaveBeenCalled()
+  expect(restricted(WT, '0')).toBe(false)
   setWindowOwnershipSnapshot({ claims: [], ownerByWorkspace: {} })
   expect(restricted(WT, '0')).toBe(false)
   expect(read).toHaveBeenCalledTimes(1)
@@ -189,4 +196,104 @@ it.each([100, 1000])('never enumerates %i tombstones or cleans unrelated launche
   registry.notifyStructuredLaunchListeners('other')
   registry.notifyStructuredLaunchListeners('failed')
   expect(forget).not.toHaveBeenCalled()
+})
+
+it.each([100, 1000])('skips split claims for %i ordinary terminals but checks a held tab', (n) => {
+  const store = createTestStore()
+  store
+    .getState()
+    .createUnifiedTab(WT, 'terminal', { id: 'term', label: 'Terminal', executionHostId: host })
+  const base = store.getState().unifiedTabsByWorktree[WT]![0]!
+  const tabIds = Array.from({ length: n }, (_, i) => String(i))
+  const rows = tabIds.map((id) => ({ ...base, id, entityId: id }))
+  const id = 'chat'
+  rows.push({ ...base, id, entityId: id, contentType: 'agent-session' })
+  const state = { ...store.getState(), unifiedTabsByWorktree: { [WT]: rows } }
+  const claim = { windowKey: 'elsewhere', tabIds }
+  const splitByWorkspace = { [workspaceIdentityOf(host, WT)]: [claim] }
+  setWindowOwnershipSnapshot({ claims: [], ownerByWorkspace: {}, splitByWorkspace })
+  const scans = vi.spyOn(tabIds, 'includes')
+  const held = tabs.desktopCreatedServerTabHolds(ENV, () => state)
+  expect(
+    rows.some((row) => held.isTabHeld(WT, row.id) || held.keepsInMainGroups?.(WT, row.id))
+  ).toBe(false)
+  expect(scans).not.toHaveBeenCalled()
+  tabIds.push(id)
+  tabs.noteDesktopCreatedServerTab(ENV, WT, id)
+  expect(held.isTabHeld(WT, id)).toBe(false)
+  expect(scans).toHaveBeenCalledWith(id)
+  setWindowOwnershipSnapshot({ claims: [], ownerByWorkspace: {} })
+  expect(held.isTabHeld(WT, id)).toBe(true)
+  tabs.forgetDesktopCreatedServerTabsOf(WT, host, id)
+})
+
+it.each([750, 7500])('patches one of %i Simulator buckets across nine active peers', (n) => {
+  const channels = new Set<Channel>()
+  const sent = vi.fn()
+  let deliver = () => {}
+  class Channel {
+    onmessage?: (event: { data: unknown }) => void
+    constructor() {
+      channels.add(this)
+    }
+    postMessage(data: unknown) {
+      sent(data)
+      deliver = () => {
+        for (const peer of channels) {
+          if (peer !== this) {
+            peer.onmessage?.({ data })
+          }
+        }
+      }
+    }
+    close() {
+      channels.delete(this)
+    }
+  }
+  const open = () => {
+    const win = Object.assign(new EventTarget(), { BroadcastChannel: Channel })
+    vi.stubGlobal('window', win)
+    const cache = storage()
+    cache.get(bucket)
+    return { win, cache }
+  }
+  disk = JSON.stringify(Array.from({ length: n }, (_, i) => [ENV, String(i), [String(i)]]))
+  const peers = Array.from({ length: 9 }, open)
+  const writer = open()
+  const changed = `${ENV}\0${n - 1}`
+  const parse = vi.spyOn(JSON, 'parse')
+  for (const add of [true, false]) {
+    const oldValue = disk
+    writer.cache.set(changed, 'new', add)
+    const expected = add ? [String(n - 1), 'new'] : [String(n - 1)]
+    expect(sent).toHaveBeenLastCalledWith({ raw: disk, changed: [[changed, expected]] })
+    read.mockClear()
+    parse.mockClear()
+    if (add) {
+      deliver()
+      expect(peers[0]!.cache.get(changed)).toEqual(new Set(expected))
+    }
+    for (const { win } of peers) {
+      win.dispatchEvent(Object.assign(new Event('storage'), { key, oldValue, newValue: disk }))
+    }
+    if (!add) {
+      deliver()
+    }
+    peers.forEach(({ cache }, i) => {
+      expect(cache.get(`${ENV}\0${i}`)).toEqual(new Set([String(i)]))
+    })
+    expect(peers[8]!.cache.get(changed)).toEqual(new Set(expected))
+    expect(read).not.toHaveBeenCalled()
+    expect(parse).not.toHaveBeenCalled()
+  }
+  const oldValue = disk
+  writer.cache.set(changed, String(n - 1), false)
+  expect(sent).toHaveBeenLastCalledWith({ raw: disk, changed: [[changed, null]] })
+  const { win, cache } = peers[0]!
+  win.dispatchEvent(Object.assign(new Event('storage'), { key, oldValue, newValue: disk }))
+  read.mockClear()
+  expect(cache.get(changed)).toBeUndefined()
+  expect(read).toHaveBeenCalledTimes(1)
+  deliver()
+  expect(peers[1]!.cache.get(changed)).toBeUndefined()
 })

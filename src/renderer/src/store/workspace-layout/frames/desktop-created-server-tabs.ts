@@ -164,12 +164,14 @@ export function desktopCreatedServerTabHolds(
     const key = `${environmentId}\0${workspace}`
     const index = drawnServerTabIndex(getState(), workspace)
     const row = index.byId.get(id) ?? index.chats.get(id)
-    if (!draws(workspace) || !row || !owned(row, host)) {
+    if (!draws(workspace) || !row || row.executionHostId !== host) {
       return false
     }
-    return row.contentType === 'simulator'
-      ? !!simulators.get(key)?.has(row.id)
-      : !!provisional.get(key)?.has(row.id) || launchLifecycle(row) === 'failed'
+    const candidate =
+      row.contentType === 'simulator'
+        ? !!simulators.get(key)?.has(row.id)
+        : !!provisional.get(key)?.has(row.id) || launchLifecycle(row) === 'failed'
+    return candidate && owned(row, host)
   }
   return {
     isTabHeld: (workspace, id) =>
