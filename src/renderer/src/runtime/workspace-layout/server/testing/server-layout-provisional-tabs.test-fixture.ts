@@ -1,3 +1,5 @@
+import { getDefaultWorkspaceSession } from '../../../../../../shared/orca-profiles/constants'
+import { makeUnifiedTab, makeTabGroup } from '@/store/slices/tabs/tab-group.test-fixture'
 import { toRuntimeExecutionHostId } from '../../../../../../shared/execution-host/execution-host'
 import { createStructuredLaunchCallerGroup } from '@/lib/agent-session/launch/structured-agent-session-launch-callers'
 import {
@@ -32,4 +34,25 @@ export function pendingChatLaunch(sessionId: string) {
   }
   setStructuredLaunchState(state)
   return state
+}
+
+export function savedSimulatorSession() {
+  const host = toRuntimeExecutionHostId(ENV)
+  return {
+    ...getDefaultWorkspaceSession(),
+    unifiedTabs: {
+      [WT]: [
+        makeUnifiedTab({
+          id: 'sim',
+          worktreeId: WT,
+          groupId: 'saved',
+          contentType: 'simulator',
+          executionHostId: host
+        })
+      ]
+    },
+    tabGroups: {
+      [WT]: [makeTabGroup({ id: 'saved', worktreeId: WT, tabOrder: ['sim'], activeTabId: 'sim' })]
+    }
+  }
 }

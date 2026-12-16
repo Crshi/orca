@@ -138,11 +138,11 @@ export function createWindowOwnershipMoveInRehydrator(
       deps.acknowledged.forget(hostId)
       return 'empty-default'
     }
-    const isRuntimePartition = parseExecutionHostId(hostId)?.kind === 'runtime'
+    const host = parseExecutionHostId(hostId)
     deps.runHydration(() => {
       applyMovedInSessionRehydration({
         store: deps.store,
-        isRuntimePartition,
+        environmentId: host?.kind === 'runtime' ? host.environmentId : undefined,
         snapshot: getSnapshot(),
         entries,
         stillOwned,

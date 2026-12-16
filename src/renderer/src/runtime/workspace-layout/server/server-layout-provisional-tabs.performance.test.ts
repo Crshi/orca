@@ -10,7 +10,17 @@ import { createTestStore } from '@/store/testing/app-store-test-fixture'
 import * as tabs from '@/store/workspace-layout/frames/desktop-created-server-tabs'
 import { isDesktopCreatedTabInFrameDrawnServerWorkspace as restricted } from '@/store/workspace-layout/frames/frame-drawn-desktop-created-tabs'
 import { setFrameDrawnServerWorkspaces } from '../../web-session-tabs-sync/frame-drawn/frame-drawn-server-workspace-set'
-import { ENV, WT } from './testing/server-layout-frames.test-fixture'
+import * as runtime from '../frames/runtime-layout-client'
+import { makeUnifiedTab } from '@/store/slices/tabs/tab-group.test-fixture'
+import {
+  ENV,
+  WT,
+  createFakeLayoutStreams,
+  createServerHarness,
+  CAPABLE,
+  SERVER_LAYOUT,
+  settle
+} from './testing/server-layout-frames.test-fixture'
 import { pendingChatLaunch } from './testing/server-layout-provisional-tabs.test-fixture'
 
 vi.mock('../../web-session-tabs-sync/workspace-selection/mirrored-workspace-owner', () => ({
@@ -35,6 +45,89 @@ afterEach(() => {
   vi.restoreAllMocks()
   vi.unstubAllGlobals()
 })
+
+vi.mock('../../web-session-tabs-sync/frame-drawn/frame-drawn-server-workspaces', () => ({
+  resyncMirroredServerWorkspace: async () => {}
+}))
+vi.mock('../../rpc/calls/runtime-rpc-call', () => ({ callRuntimeRpc: async () => ({ ok: true }) }))
+
+it.each([9, 90])(
+  'skips admission and row reads for %i cloned paired splits on an unrelated reorder',
+  async (n) => {
+    const streams = createFakeLayoutStreams()
+    vi.spyOn(runtime, 'subscribeRuntimeLayout').mockImplementation(streams.subscribe)
+    const harness = createServerHarness({ owners: new Map() })
+    const store = createTestStore()
+    const keys = Array.from({ length: n }, (_, i) => WT + i)
+    const local = workspaceIdentityOf('local', 'unrelated')
+    const splitByWorkspace = Object.fromEntries(
+      [...keys.map((key) => workspaceIdentityOf(host, key)), local].map((identity) => [
+        identity,
+        [{ windowKey: 'peer', tabIds: Array.from({ length: 100 }, (_, i) => String(i)) }]
+      ])
+    )
+    setWindowOwnershipSnapshot({ claims: [], ownerByWorkspace: {}, splitByWorkspace })
+    harness.setServers(store, [CAPABLE])
+    harness.install(store)
+    try {
+      streams.send(streams.openTo(ENV), {
+        type: 'snapshot',
+        seq: 1,
+        epoch: 'main-epoch',
+        workspaces: keys.map((key) => ({ key, layout: { ...SERVER_LAYOUT, worktreeId: key } }))
+      })
+      await settle()
+      let visits = 0
+      const rows = Object.fromEntries(
+        keys.map((worktreeId) => [
+          worktreeId,
+          new Proxy(
+            Array.from({ length: 100 }, (_, i) =>
+              makeUnifiedTab({
+                worktreeId,
+                id: String(i),
+                groupId: 'g',
+                executionHostId: host,
+                contentType: i === 0 ? 'simulator' : 'terminal'
+              })
+            ),
+            {
+              get(array, k) {
+                if (typeof k === 'string' && /^\d+$/.test(k)) {
+                  visits++
+                }
+                return Reflect.get(array, k)
+              }
+            }
+          )
+        ])
+      )
+      store.setState({ unifiedTabsByWorktree: rows })
+      const reconcile = vi.spyOn(tabs, 'reconcileDesktopCreatedServerTabs')
+      const clone = structuredClone(splitByWorkspace)
+      clone[local]![0]!.tabIds.reverse()
+      visits = 0
+      setWindowOwnershipSnapshot({ claims: [], ownerByWorkspace: {}, splitByWorkspace: clone })
+      expect(reconcile).not.toHaveBeenCalled()
+      expect(visits).toBe(0)
+      const key = keys[0]!
+      const reordered = structuredClone(clone)
+      reordered[workspaceIdentityOf(host, key)]![0]!.tabIds.reverse()
+      reordered[workspaceIdentityOf(host, keys[1]!)]![0]!.windowKey = 'another-peer'
+      setWindowOwnershipSnapshot({ claims: [], ownerByWorkspace: {}, splitByWorkspace: reordered })
+      expect(reconcile).not.toHaveBeenCalled()
+      expect(visits).toBe(0)
+      const transfer = structuredClone(clone)
+      transfer[workspaceIdentityOf(host, key)]![0]!.tabIds.shift()
+      setWindowOwnershipSnapshot({ claims: [], ownerByWorkspace: {}, splitByWorkspace: transfer })
+      expect(reconcile).toHaveBeenCalledTimes(1)
+      expect(tabs.hasDesktopCreatedServerTab(ENV, key, '0')).toBe(true)
+    } finally {
+      harness.uninstallAll()
+      tabs.forgetDesktopCreatedServerTabsOf(keys[0]!, host)
+    }
+  }
+)
 
 it.each([750, 7500])('retires %i Simulator holds without sharing storage with nine peers', (n) => {
   const store = createTestStore()

@@ -1,3 +1,4 @@
+import { serverLayoutApplyRoute } from '../workspace-layout/server/server-layout-apply-routes'
 import type { WindowOwnershipSnapshot } from '../../../../shared/window-ownership/window-claims'
 import {
   isWorkspaceKey,
@@ -229,16 +230,26 @@ export function createBoundedTimerPool(): BoundedTimerPool {
 /** Apply moved-in session state for either a runtime partition (full scoped hydration) or a main-owned partition (local/ssh). */
 export function applyMovedInSessionRehydration(params: {
   readonly store: RehydrationStore
-  readonly isRuntimePartition: boolean
+  readonly environmentId: string | undefined
   readonly snapshot: WindowOwnershipSnapshot
   readonly entries: readonly MovedInRuntimeWorkspace[]
   readonly stillOwned: readonly string[]
   readonly session: WorkspaceSessionState
 }): void {
-  const { store, isRuntimePartition, snapshot, entries, stillOwned, session } = params
+  const { store, environmentId, snapshot, entries, stillOwned, session } = params
   const state = store.getState()
-  if (isRuntimePartition) {
+  if (environmentId !== undefined) {
     hydrateScopedWorkspaces(state, stillOwned, session)
+    const hydrated = store.getState().unifiedTabsByWorktree
+    for (const key of stillOwned) {
+      if (
+        session.unifiedTabs?.[key]?.length &&
+        hydrated[key]?.length &&
+        hydrated[key] !== state.unifiedTabsByWorktree[key]
+      ) {
+        serverLayoutApplyRoute(environmentId, key)?.reconcileHydratedTabs?.()
+      }
+    }
     return
   }
   // On main-owned partitions (local/ssh), layout frames own structure and live PTYs. Only run

@@ -2,6 +2,7 @@
 // layout.remoteClient.v1 servers fan out from desktop main's single upstream stream, consume terminalHandle directly,
 // scope layout.reportView by windowKey, and keep cached layouts read-only across transient disconnects without handBack().
 
+import { isWorkspaceOwnedByThisWindow } from '@/lib/workspace/ownership/window-ownership-client'
 import { useAppStore } from '@/store/index'
 import type { AppState } from '@/store/types'
 import { lastVerifiedRuntimeStatus } from '../../../../../shared/remote-runtime/host-status/runtime-host-status'
@@ -92,21 +93,26 @@ function openServerFrames(
     })
   /** Per connection: a workspace a refusal kept on the mirror tries again on the next one. */
   let handover = startHandover()
+  const reconcileTabs = (key: string, admitting: boolean): void => {
+    const layout = translator.serverLayout(key)
+    if (!layout) {
+      return
+    }
+    const listed = new Set(layout.tabs.flatMap((tab) => [tab.id, tab.entityId]))
+    tabs.reconcileDesktopCreatedServerTabs(store.getState(), environmentId, key, listed, admitting)
+  }
   /** Gates the workspaces the stream holds that are this server's; returns the ones newly gated. */
   const regate = (serverRemoved = false, changed?: ReadonlySet<string>): string[] => {
     const keys = new Set(
       translator.keys().filter((key) => owns(key) && (gated.has(key) || handover.admits(key)))
     )
     const added = [...keys].filter((key) => !gated.has(key))
-    const state = store.getState()
     for (const key of keys) {
       const admitting = !gated.has(key) || (changed?.has(key) === true && !serverRemoved)
       if (!admitting && !changed?.has(key)) {
         continue
       }
-      const rows = translator.serverLayout(key)?.tabs ?? []
-      const listed = new Set(rows.flatMap((tab) => [tab.id, tab.entityId]))
-      tabs.reconcileDesktopCreatedServerTabs(state, environmentId, key, listed, admitting)
+      reconcileTabs(key, admitting)
     }
     if (added.length > 0 || keys.size !== gated.size) {
       gate(keys, serverRemoved)
@@ -251,6 +257,14 @@ function openServerFrames(
           worktreeId,
           translator,
           redraw: () => sync.redraw([worktreeId]),
+          reconcileHydratedTabs: () => {
+            if (
+              owns(worktreeId) &&
+              isWorkspaceOwnedByThisWindow(worktreeId, toRuntimeExecutionHostId(environmentId))
+            ) {
+              reconcileTabs(worktreeId, true)
+            }
+          },
           capabilities: serverCapabilities()
         })
       : null

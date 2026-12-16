@@ -1,3 +1,5 @@
+import { makeWorktree } from '@/store/slices/worktrees/worktree.test-fixture'
+import { applyMovedInSessionRehydration } from '../../window-ownership/window-ownership-move-in-apply'
 import { structuredAgentSessionTabId } from '../../../../../shared/agent-session/view/chat-pane-address'
 import { useAppStore } from '@/store/index'
 import { holdFrameDrawnProvisionalChatTab } from '@/store/workspace-layout/frames/frame-drawn-chat-tab-placement'
@@ -28,7 +30,10 @@ import { setWindowOwnershipSnapshot } from '@/lib/workspace/ownership/window-own
 import { layoutFrameSourceHolds } from '../frames/layout-frame-source-holds'
 import { createTestStore } from '../../../store/testing/app-store-test-fixture'
 import { mainLayoutFrameSender } from '../testing/main-loaded-layout-frames.test-fixture'
-import { pendingChatLaunch } from './testing/server-layout-provisional-tabs.test-fixture'
+import {
+  pendingChatLaunch,
+  savedSimulatorSession
+} from './testing/server-layout-provisional-tabs.test-fixture'
 import {
   CAPABLE,
   createFakeLayoutStreams,
@@ -695,6 +700,53 @@ describe('paired server layout frames lifecycle (C3/C4 edge cases)', () => {
       await publish(c, setup)
       expect(selected()).toBe(c.id)
     })
+
+    it.each(['owned', 'removed', 'transferred'])(
+      'reconciles late move-in Simulator rows only while owned and gated (%s)',
+      async (mode) => {
+        const { store, snapshot, send, publish, order } = start()
+        store.setState({
+          worktreesByRepo: {
+            repo: [
+              makeWorktree({
+                id: WT,
+                repoId: 'repo',
+                path: '/worktree',
+                hostId: host,
+                runtimeOwnerEnvironmentId: ENV
+              })
+            ]
+          }
+        })
+        const identity = workspaceIdentityOf(host, WT)
+        const session = savedSimulatorSession()
+        await snapshot(serverLayout([setup]))
+        if (mode === 'removed') {
+          await send({ type: 'removed', key: WT })
+        } else if (mode === 'transferred') {
+          setWindowOwnershipSnapshot({ claims: [], ownerByWorkspace: { [identity]: 'elsewhere' } })
+        }
+        try {
+          applyMovedInSessionRehydration({
+            store,
+            environmentId: ENV,
+            snapshot: { claims: [], ownerByWorkspace: {} },
+            entries: [{ identity, workspaceKey: WT }],
+            stillOwned: [WT],
+            session
+          })
+          expect(order()).toContain('sim')
+          expect(pending('sim')).toEqual(mode === 'owned' ? [ENV] : [])
+          if (mode === 'owned') {
+            await publish(setup, c)
+            expect(order()).toContain('sim')
+            expect(order()).toContain(c.id)
+          }
+        } finally {
+          setWindowOwnershipSnapshot({ claims: [], ownerByWorkspace: {} })
+        }
+      }
+    )
 
     it.each(['workspace', 'split'])(
       'derives a restored Simulator hold on first draw and %s ownership return until close',
